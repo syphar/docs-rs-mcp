@@ -6,12 +6,18 @@ use crate::{
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    ops::Deref,
+    ops::{Deref, RangeInclusive},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::{fs, task::spawn_blocking};
 use tracing::{debug, instrument};
+
+/// Rustdoc JSON format versions we can parse with the current `rustdoc_types`.
+/// Formats in this range differ only in fields that are optional or missing
+/// from older documents, so their meaning is unchanged.
+pub(crate) const SUPPORTED_FORMAT_VERSIONS: RangeInclusive<u32> =
+    57..=rustdoc_types::FORMAT_VERSION;
 
 #[derive(Debug)]
 pub(crate) struct LoadedDocs {
@@ -162,7 +168,7 @@ pub(crate) async fn get_docs(
             // back to reading just the version, which lets us report an
             // unsupported-version error precisely instead of a raw parse error.
             match parse_rustdoc_json(&path).await {
-                Ok(krate) if krate.format_version == rustdoc_types::FORMAT_VERSION => {
+                Ok(krate) if SUPPORTED_FORMAT_VERSIONS.contains(&krate.format_version) => {
                     Ok(Arc::new(LoadedDocs {
                         docs: krate,
                         requested_target: target.map(str::to_string),
@@ -173,7 +179,7 @@ pub(crate) async fn get_docs(
                 Ok(krate) => Err(Error::UnsupportedRustdocJsonVersion(krate.format_version)),
                 Err(parse_err) => {
                     let format_version = read_format_version_from_rustdoc_json(&path).await?;
-                    if format_version != rustdoc_types::FORMAT_VERSION {
+                    if !SUPPORTED_FORMAT_VERSIONS.contains(&format_version) {
                         Err(Error::UnsupportedRustdocJsonVersion(format_version))
                     } else {
                         Err(parse_err.into())
