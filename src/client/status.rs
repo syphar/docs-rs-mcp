@@ -50,7 +50,7 @@ mod tests {
 
         let _mock = env
             .server
-            .mock("GET", "/crate/itertools/^1.2.3/status.json")
+            .mock("GET", "/crate/itertools/%5E1.2.3/status.json")
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(serde_json::to_string(&status)?)
@@ -75,7 +75,7 @@ mod tests {
 
         let _mock = env
             .server
-            .mock("GET", "/crate/itertools/^1.2.3/status.json")
+            .mock("GET", "/crate/itertools/%5E1.2.3/status.json")
             .with_status(404)
             .create();
 
