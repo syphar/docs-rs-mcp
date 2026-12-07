@@ -15,9 +15,10 @@ use tracing::{debug, instrument};
 
 /// Rustdoc JSON format versions we can parse with the current `rustdoc_types`.
 /// Formats in this range differ only in fields that are optional or missing
-/// from older documents, so their meaning is unchanged.
+/// from older documents, so their meaning is unchanged. Formats before 57 also
+/// need [`upgrade_pre_57`].
 pub(crate) const SUPPORTED_FORMAT_VERSIONS: RangeInclusive<u32> =
-    57..=rustdoc_types::FORMAT_VERSION;
+    54..=rustdoc_types::FORMAT_VERSION;
 
 #[derive(Debug)]
 pub(crate) struct LoadedDocs {
@@ -197,13 +198,48 @@ pub(crate) async fn parse_rustdoc_json(path: impl AsRef<Path>) -> Result<rustdoc
     spawn_blocking(move || {
         use std::{fs, io};
 
-        let file = fs::File::open(&path)?;
-        let reader = io::BufReader::new(file);
-        let decoder = zstd::stream::read::Decoder::new(reader)?;
+        let open = || -> Result<_> {
+            let reader = io::BufReader::new(fs::File::open(&path)?);
+            Ok(zstd::stream::read::Decoder::new(reader)?)
+        };
 
-        Ok(serde_json::from_reader(decoder)?)
+        match serde_json::from_reader(open()?) {
+            Ok(krate) => Ok(krate),
+            Err(err) => {
+                // Only older formats take this slower path through `Value`.
+                let mut value: serde_json::Value = serde_json::from_reader(open()?)?;
+                if !upgrade_pre_57(&mut value) {
+                    return Err(err.into());
+                }
+                Ok(serde_json::from_value(value)?)
+            }
+        }
     })
     .await?
+}
+
+/// Format 57 added the required `ExternalCrate::path`. Fill it in for formats
+/// 54 to 56 so they parse with the current types. Returns `false` if the
+/// document isn't one of those formats.
+fn upgrade_pre_57(value: &mut serde_json::Value) -> bool {
+    let Some(format_version) = value["format_version"].as_u64() else {
+        return false;
+    };
+    if !(54..57).contains(&format_version) {
+        return false;
+    }
+    if let Some(crates) = value
+        .get_mut("external_crates")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for krate in crates
+            .values_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
+            krate.entry("path").or_insert_with(|| "".into());
+        }
+    }
+    true
 }
 
 #[cfg(test)]
