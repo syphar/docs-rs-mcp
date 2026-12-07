@@ -311,4 +311,44 @@ mod tests {
         assert!(docs.target_fallback);
         Ok(())
     }
+
+    #[tokio::test]
+    #[test_case("rand_0.9.2.json.zst", 54, "rand")]
+    #[test_case("anyhow_1.0.100.json.zst", 56, "anyhow")]
+    #[test_case("axum_0.8.9.json.zst", 61, "axum")]
+    async fn parses_supported_format_versions(
+        fixture_name: &str,
+        format_version: u32,
+        crate_name: &str,
+    ) -> Result<()> {
+        let docs = parse_rustdoc_json(fixture(fixture_name)?).await?;
+
+        assert_eq!(docs.format_version, format_version);
+        assert!(SUPPORTED_FORMAT_VERSIONS.contains(&docs.format_version));
+        assert_eq!(docs.paths[&docs.root].path, vec![crate_name]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_format_version_below_supported_range() -> Result<()> {
+        let mut env = test_env().await?;
+        let version = semver::Version::new(1, 0, 0);
+        let body = zstd::encode_all(&br#"{"format_version":53}"#[..], 0)?;
+
+        let _mock = env
+            .server
+            .mock(
+                "GET",
+                build_download_url("old", &version.to_string(), None).as_str(),
+            )
+            .with_status(200)
+            .with_body(body)
+            .create();
+
+        let err = get_docs(env.context(), "old", &version, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::UnsupportedRustdocJsonVersion(53)));
+        Ok(())
+    }
 }
