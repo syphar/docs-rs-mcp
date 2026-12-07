@@ -10,7 +10,8 @@ pub(crate) struct Method {
     /// carrying generics, decl (args + output), header (async/const/unsafe/abi).
     pub(crate) signature: ItemEnum,
     /// `Some(trait_path)` when the method comes from a trait impl
-    /// (e.g. `"core::clone::Clone"`); `None` for inherent methods.
+    /// (e.g. `"core::clone::Clone"`); `None` for inherent methods. Uses the
+    /// trait's full path when rustdoc knows it, so same-named traits differ.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) via_trait: Option<String>,
     /// First paragraph of the method's doc comment.
@@ -37,11 +38,21 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
         let ItemEnum::Impl(imp) = &item.inner else {
             continue;
         };
+        // rustdoc copies blanket impls (`impl<T> Into<U> for T`) onto every
+        // type with `for_` set to the concrete type; `blanket_impl` marks them.
+        if imp.blanket_impl.is_some() {
+            continue;
+        }
         match &imp.for_ {
             Type::ResolvedPath(p) if p.id == type_id => {}
             _ => continue,
         }
-        let via_trait = imp.trait_.as_ref().map(|t| t.path.clone());
+        let via_trait = imp.trait_.as_ref().map(|t| {
+            docs.paths
+                .get(&t.id)
+                .map(|summary| summary.path.join("::"))
+                .unwrap_or_else(|| t.path.clone())
+        });
         for method_id in &imp.items {
             let Some(method) = docs.index.get(method_id) else {
                 continue;
@@ -111,6 +122,18 @@ mod tests {
 
         // Sanity: at least some methods came from trait impls (e.g. Clone, Default).
         assert!(methods.iter().any(|m| m.via_trait.is_some()));
+
+        // Blanket impls are skipped; trait paths are fully qualified.
+        for blanket in ["borrow", "into", "try_from", "type_id"] {
+            assert!(
+                by_name(blanket).is_none(),
+                "{blanket} comes from a blanket impl"
+            );
+        }
+        assert_eq!(
+            by_name("clone").unwrap().via_trait.as_deref(),
+            Some("core::clone::Clone")
+        );
 
         Ok(())
     }
