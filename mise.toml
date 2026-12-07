@@ -9,3 +9,4 @@ cargo.binstall_quickinstall = true
 
 [tools]
 "cargo:cargo-nextest" = "0.9.152"
+just = "1.59.0"
