@@ -62,10 +62,18 @@ async fn download(url: Url, target_path: &Path) -> Result<(), Error> {
     let stream = response.bytes_stream().map_err(io::Error::other);
 
     let mut reader = StreamReader::new(stream);
-    let mut file = File::create(target_path).await?;
+    // Write next to the target and rename into place, so concurrent callers
+    // never see a half-written file and an aborted download leaves nothing.
+    let parent = target_path
+        .parent()
+        .expect("cache files live in a directory");
+    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = File::from_std(tmp.reopen()?);
 
     tokio::io::copy(&mut reader, &mut file).await?;
     file.flush().await?;
+    drop(file);
+    tmp.persist(target_path).map_err(|e| e.error)?;
 
     Ok(())
 }

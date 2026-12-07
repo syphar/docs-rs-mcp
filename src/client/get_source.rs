@@ -66,17 +66,29 @@ async fn extract_source(path: impl AsRef<Path>, name: &str, version: &str) -> Re
 
         fs::create_dir_all(&output_dir)?;
 
+        // Unpack into a temporary directory and rename the result into place,
+        // so concurrent callers never read a partially unpacked source tree.
+        let tmp = tempfile::tempdir_in(&output_dir)?;
         let tar_gz = File::open(&path)
             .with_context(|| format!("opening crate archive {}", path.display()))?;
         let mut archive = Archive::new(GzDecoder::new(tar_gz));
-        archive.unpack(&output_dir)?;
+        archive.unpack(tmp.path())?;
 
-        if !source_path.is_dir() {
+        let unpacked = tmp
+            .path()
+            .join(source_path.file_name().expect("has a name"));
+        if !unpacked.is_dir() {
             bail!(
                 "broken crate archive, missing source directory {:?}",
                 source_path
             );
         };
+        if let Err(err) = fs::rename(&unpacked, &source_path) {
+            // Another caller finished first; its copy is identical.
+            if !source_path.is_dir() {
+                return Err(err.into());
+            }
+        }
 
         Ok(source_path)
     })
@@ -175,6 +187,28 @@ mod tests {
         assert!(cargo_toml.contains("name = \"axum\""));
         assert!(cargo_toml.contains("version = \"0.8.9\""));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_fetches_see_complete_source() -> Result<()> {
+        let mut env = test_env().await?;
+        let version = semver::Version::new(0, 8, 9);
+        let _mock = env
+            .server
+            .mock(
+                "GET",
+                build_download_url("axum", &version.to_string()).as_str(),
+            )
+            .with_body_from_file(fixture("axum-0.8.9.crate")?)
+            .create();
+
+        let fetches = (0..16).map(|_| fetch_source(env.context(), "axum", &version));
+        for path in futures_util::future::join_all(fetches).await {
+            let path = path?;
+            assert!(path.join("Cargo.toml").exists());
+            assert!(path.join("README.md").exists());
+        }
         Ok(())
     }
 }
