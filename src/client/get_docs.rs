@@ -371,7 +371,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[test_case(53, "Try a newer version of the crate")]
+    #[test_case(53, "a newer version of the crate may work")]
     #[test_case(rustdoc_types::FORMAT_VERSION + 1, "Update docs-rs-mcp")]
     async fn rejects_format_version_outside_supported_range(
         format_version: u32,

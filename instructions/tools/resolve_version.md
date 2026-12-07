@@ -5,6 +5,6 @@ status questions.
 
 `req` accepts Cargo semver requirements plus `latest` and `newest`; a bare complete
 version is treated as exact. Returns `{version, doc_status}` where `doc_status=true`
-means docs.rs built rustdoc JSON usable by rustdoc-backed tools. Returns
-resource-not-found when no published release matches and an internal error on registry
-or docs.rs failures.
+means docs.rs built docs for that version; rustdoc-backed tools can still fail when the
+build's rustdoc JSON is missing or in an unsupported format. Returns an error when no
+published release matches or docs.rs cannot be reached.

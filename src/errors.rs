@@ -124,8 +124,8 @@ fn unsupported_format_message(
     if format_version < *min {
         format!(
             "docs.rs only has rustdoc JSON format {format_version} for {krate} {version}; \
-             this server reads formats {min}-{max}. Try a newer version of the crate, \
-             or use `readme` / `find_examples` for this one."
+             this server reads formats {min}-{max}. Tell the user; a newer version of the \
+             crate may work, and `readme` / `find_examples` still work for this one."
         )
     } else {
         format!(
