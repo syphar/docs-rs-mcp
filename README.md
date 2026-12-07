@@ -190,7 +190,12 @@ changing a workflow, regenerate it with
 
 ## License
 
-Licensed under the MIT License ([LICENSE](LICENSE)).
+Dual-licensed under either:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
 
 [docs.rs]: https://docs.rs
 [crates.io]: https://crates.io
