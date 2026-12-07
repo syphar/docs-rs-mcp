@@ -1,4 +1,4 @@
-use crate::types::rustdoc_types::ItemKind;
+use crate::{client::render, types::rustdoc_types::ItemKind};
 use rmcp::schemars;
 use rustdoc_types::{Id, Impl, ItemEnum};
 use serde::{Deserialize, Serialize};
@@ -27,10 +27,14 @@ pub(crate) struct ItemRecord {
     /// asked for (e.g. asking for `axum::Router` returns `axum::routing::Router`).
     pub(crate) path: String,
     pub(crate) kind: ItemKind,
+    /// Rust source signature for functions and methods; `inner` is omitted then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) signature: Option<String>,
     /// Structured rustdoc representation — signature, generics, where-clauses,
     /// fields, variants, function decl, etc. Shape varies by `kind`; see the
     /// `rustdoc_types::ItemEnum` variants for the full schema.
-    pub(crate) inner: rustdoc_types::ItemEnum,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) inner: Option<rustdoc_types::ItemEnum>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) deprecation: Option<rustdoc_types::Deprecation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,13 +77,19 @@ pub(crate) fn get_item(
         name: item.name.clone(),
         path: canonical_path,
         kind: item.inner.item_kind().into(),
-        inner: item.inner.clone(),
+        signature: None,
+        inner: None,
         deprecation: item.deprecation.clone(),
         span: item.span.clone(),
         attrs: item.attrs.clone(),
         docs: None,
         examples: Vec::new(),
     };
+
+    match (&item.inner, &item.name) {
+        (ItemEnum::Function(f), Some(name)) => record.signature = Some(render::function(name, f)),
+        _ => record.inner = Some(item.inner.clone()),
+    }
 
     if matches!(verbosity, Verbosity::Full)
         && let Some(d) = &item.docs

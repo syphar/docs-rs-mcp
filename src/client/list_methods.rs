@@ -1,4 +1,7 @@
-use crate::{client::get_item::resolve_item, types::rustdoc_types::ItemKind};
+use crate::{
+    client::{get_item::resolve_item, render},
+    types::rustdoc_types::ItemKind,
+};
 use rustdoc_types::{ItemEnum, Type};
 use serde::Serialize;
 
@@ -6,9 +9,8 @@ use serde::Serialize;
 pub(crate) struct Method {
     pub(crate) name: String,
     pub(crate) kind: ItemKind,
-    /// Structured rustdoc representation of the method — `ItemEnum::Function`
-    /// carrying generics, decl (args + output), header (async/const/unsafe/abi).
-    pub(crate) signature: ItemEnum,
+    /// The method's signature as Rust source, e.g. `fn route(self, path: &str, ..) -> Self`.
+    pub(crate) signature: String,
     /// `Some(trait_path)` when the method comes from a trait impl
     /// (e.g. `"core::clone::Clone"`); `None` for inherent methods. Uses the
     /// trait's full path when rustdoc knows it, so same-named traits differ.
@@ -57,16 +59,16 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
             let Some(method) = docs.index.get(method_id) else {
                 continue;
             };
-            if !matches!(method.inner, ItemEnum::Function(_)) {
+            let ItemEnum::Function(f) = &method.inner else {
                 continue;
-            }
+            };
             let Some(name) = method.name.clone() else {
                 continue;
             };
             methods.push(Method {
                 name,
                 kind: method.inner.item_kind().into(),
-                signature: method.inner.clone(),
+                signature: render::function(method.name.as_deref().unwrap_or_default(), f),
                 via_trait: via_trait.clone(),
                 summary: summary_of(method),
                 deprecated: method.deprecation.is_some(),

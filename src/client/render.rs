@@ -1,0 +1,379 @@
+//! Render rustdoc JSON functions and types as Rust source text, so tools can
+//! return `fn route(self, path: &str, method_router: MethodRouter<S>) -> Self`
+//! instead of deeply nested JSON.
+
+use rustdoc_types::{
+    Abi, AssocItemConstraint, AssocItemConstraintKind, DynTrait, Function, FunctionHeader,
+    FunctionPointer, GenericArg, GenericArgs, GenericBound, GenericParamDef, GenericParamDefKind,
+    Path, PreciseCapturingArg, Term, TraitBoundModifier, Type, WherePredicate,
+};
+
+/// `fn name<..>(..) -> .. where ..`, including `const`/`async`/`unsafe`/`extern`.
+pub(crate) fn function(name: &str, f: &Function) -> String {
+    let params: Vec<&GenericParamDef> = f
+        .generics
+        .params
+        .iter()
+        // `impl Trait` arguments show up as synthetic params; the argument
+        // type already says `impl Trait`.
+        .filter(|p| {
+            !matches!(
+                p.kind,
+                GenericParamDefKind::Type {
+                    is_synthetic: true,
+                    ..
+                }
+            )
+        })
+        .collect();
+    let mut out = header(&f.header);
+    out.push_str("fn ");
+    out.push_str(name);
+    if !params.is_empty() {
+        out.push_str(&format!(
+            "<{}>",
+            join(params.into_iter().map(generic_param))
+        ));
+    }
+    let mut inputs: Vec<String> = f.sig.inputs.iter().map(|(n, t)| input(n, t)).collect();
+    if f.sig.is_c_variadic {
+        inputs.push("...".to_string());
+    }
+    out.push_str(&format!("({})", inputs.join(", ")));
+    if let Some(output) = &f.sig.output {
+        out.push_str(&format!(" -> {}", ty(output)));
+    }
+    if !f.generics.where_predicates.is_empty() {
+        out.push_str(" where ");
+        out.push_str(&join(
+            f.generics.where_predicates.iter().map(where_predicate),
+        ));
+    }
+    out
+}
+
+fn header(h: &FunctionHeader) -> String {
+    let mut out = String::new();
+    if h.is_const {
+        out.push_str("const ");
+    }
+    if h.is_async {
+        out.push_str("async ");
+    }
+    if h.is_unsafe {
+        out.push_str("unsafe ");
+    }
+    let (abi, unwind) = match &h.abi {
+        Abi::Rust => return out,
+        Abi::Other(abi) => (abi.as_str(), false),
+        Abi::C { unwind } => ("C", *unwind),
+        Abi::Cdecl { unwind } => ("cdecl", *unwind),
+        Abi::Stdcall { unwind } => ("stdcall", *unwind),
+        Abi::Fastcall { unwind } => ("fastcall", *unwind),
+        Abi::Aapcs { unwind } => ("aapcs", *unwind),
+        Abi::Win64 { unwind } => ("win64", *unwind),
+        Abi::SysV64 { unwind } => ("sysv64", *unwind),
+        Abi::System { unwind } => ("system", *unwind),
+    };
+    let unwind = if unwind { "-unwind" } else { "" };
+    out.push_str(&format!("extern \"{abi}{unwind}\" "));
+    out
+}
+
+/// `self`, `&self`, `&'a mut self`, or `name: Type`.
+fn input(name: &str, t: &Type) -> String {
+    let is_self = |t: &Type| matches!(t, Type::Generic(g) if g == "Self");
+    if name == "self" {
+        match t {
+            t if is_self(t) => return "self".to_string(),
+            Type::BorrowedRef {
+                lifetime,
+                is_mutable,
+                type_,
+            } if is_self(type_) => return format!("&{}self", ref_prefix(lifetime, *is_mutable)),
+            _ => {}
+        }
+    }
+    format!("{name}: {}", ty(t))
+}
+
+fn ref_prefix(lifetime: &Option<String>, is_mutable: bool) -> String {
+    let lifetime = lifetime
+        .as_ref()
+        .map(|l| format!("{l} "))
+        .unwrap_or_default();
+    let mutability = if is_mutable { "mut " } else { "" };
+    format!("{lifetime}{mutability}")
+}
+
+pub(crate) fn ty(t: &Type) -> String {
+    match t {
+        Type::ResolvedPath(p) => path(p),
+        Type::DynTrait(d) => dyn_trait(d),
+        Type::Generic(name) | Type::Primitive(name) => name.clone(),
+        Type::FunctionPointer(fp) => function_pointer(fp),
+        Type::Tuple(types) if types.len() == 1 => format!("({},)", ty(&types[0])),
+        Type::Tuple(types) => format!("({})", join(types.iter().map(ty))),
+        Type::Slice(t) => format!("[{}]", ty(t)),
+        Type::Array { type_, len } => format!("[{}; {len}]", ty(type_)),
+        Type::Pat {
+            type_,
+            __pat_unstable_do_not_use: pat,
+        } => format!("{} is {pat}", ty(type_)),
+        Type::ImplTrait(b) => format!("impl {}", bounds(b)),
+        Type::Infer => "_".to_string(),
+        Type::RawPointer { is_mutable, type_ } => {
+            let mutability = if *is_mutable { "mut" } else { "const" };
+            format!("*{mutability} {}", ty(type_))
+        }
+        Type::BorrowedRef {
+            lifetime,
+            is_mutable,
+            type_,
+        } => {
+            let inner = match &**type_ {
+                // `&dyn A + B` doesn't parse; it needs parentheses.
+                Type::DynTrait(d) if d.traits.len() > 1 || d.lifetime.is_some() => {
+                    format!("({})", dyn_trait(d))
+                }
+                t => ty(t),
+            };
+            format!("&{}{inner}", ref_prefix(lifetime, *is_mutable))
+        }
+        Type::QualifiedPath {
+            name,
+            args,
+            self_type,
+            trait_,
+        } => {
+            let args = args.as_deref().map(generic_args).unwrap_or_default();
+            match trait_ {
+                // `Self::Item` / `T::Item` shorthand comes with an empty trait path.
+                Some(trait_) if !trait_.path.is_empty() => {
+                    format!("<{} as {}>::{name}{args}", ty(self_type), path(trait_))
+                }
+                _ => format!("{}::{name}{args}", ty(self_type)),
+            }
+        }
+    }
+}
+
+fn path(p: &Path) -> String {
+    let args = p.args.as_deref().map(generic_args).unwrap_or_default();
+    format!("{}{args}", p.path)
+}
+
+fn generic_args(args: &GenericArgs) -> String {
+    match args {
+        GenericArgs::AngleBracketed { args, constraints } => {
+            if args.is_empty() && constraints.is_empty() {
+                return String::new();
+            }
+            let args = args.iter().map(generic_arg);
+            let constraints = constraints.iter().map(constraint);
+            format!("<{}>", join(args.chain(constraints)))
+        }
+        GenericArgs::Parenthesized { inputs, output } => {
+            let output = output
+                .as_ref()
+                .map(|o| format!(" -> {}", ty(o)))
+                .unwrap_or_default();
+            format!("({}){output}", join(inputs.iter().map(ty)))
+        }
+        GenericArgs::ReturnTypeNotation => "(..)".to_string(),
+    }
+}
+
+fn generic_arg(arg: &GenericArg) -> String {
+    match arg {
+        GenericArg::Lifetime(l) => l.clone(),
+        GenericArg::Type(t) => ty(t),
+        GenericArg::Const(c) => c.expr.clone(),
+        GenericArg::Infer => "_".to_string(),
+    }
+}
+
+fn constraint(c: &AssocItemConstraint) -> String {
+    let args = c.args.as_deref().map(generic_args).unwrap_or_default();
+    match &c.binding {
+        AssocItemConstraintKind::Equality(t) => format!("{}{args} = {}", c.name, term(t)),
+        AssocItemConstraintKind::Constraint(b) => format!("{}{args}: {}", c.name, bounds(b)),
+    }
+}
+
+fn term(t: &Term) -> String {
+    match t {
+        Term::Type(t) => ty(t),
+        Term::Constant(c) => c.expr.clone(),
+    }
+}
+
+fn bounds(bounds: &[GenericBound]) -> String {
+    bounds
+        .iter()
+        .map(|b| match b {
+            GenericBound::TraitBound {
+                trait_,
+                generic_params,
+                modifier,
+            } => {
+                let modifier = match modifier {
+                    TraitBoundModifier::None => "",
+                    TraitBoundModifier::Maybe => "?",
+                    TraitBoundModifier::MaybeConst => "~const ",
+                };
+                format!(
+                    "{}{modifier}{}",
+                    higher_ranked(generic_params),
+                    path(trait_)
+                )
+            }
+            GenericBound::Outlives(l) => l.clone(),
+            GenericBound::Use(args) => {
+                let args = args.iter().map(|a| match a {
+                    PreciseCapturingArg::Lifetime(name) | PreciseCapturingArg::Param(name) => {
+                        name.clone()
+                    }
+                });
+                format!("use<{}>", join(args))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// `for<'a> ` for higher-ranked bounds, empty otherwise.
+fn higher_ranked(params: &[GenericParamDef]) -> String {
+    if params.is_empty() {
+        String::new()
+    } else {
+        format!("for<{}> ", join(params.iter().map(generic_param)))
+    }
+}
+
+fn dyn_trait(d: &DynTrait) -> String {
+    let mut parts: Vec<String> = d
+        .traits
+        .iter()
+        .map(|t| format!("{}{}", higher_ranked(&t.generic_params), path(&t.trait_)))
+        .collect();
+    parts.extend(d.lifetime.clone());
+    format!("dyn {}", parts.join(" + "))
+}
+
+fn function_pointer(fp: &FunctionPointer) -> String {
+    let mut inputs: Vec<String> = fp.sig.inputs.iter().map(|(_, t)| ty(t)).collect();
+    if fp.sig.is_c_variadic {
+        inputs.push("...".to_string());
+    }
+    let output = fp
+        .sig
+        .output
+        .as_ref()
+        .map(|o| format!(" -> {}", ty(o)))
+        .unwrap_or_default();
+    format!(
+        "{}{}fn({}){output}",
+        higher_ranked(&fp.generic_params),
+        header(&fp.header),
+        inputs.join(", ")
+    )
+}
+
+fn generic_param(p: &GenericParamDef) -> String {
+    match &p.kind {
+        GenericParamDefKind::Lifetime { outlives } if outlives.is_empty() => p.name.clone(),
+        GenericParamDefKind::Lifetime { outlives } => {
+            format!("{}: {}", p.name, outlives.join(" + "))
+        }
+        GenericParamDefKind::Type {
+            bounds: b, default, ..
+        } => {
+            let mut out = p.name.clone();
+            if !b.is_empty() {
+                out.push_str(&format!(": {}", bounds(b)));
+            }
+            if let Some(default) = default {
+                out.push_str(&format!(" = {}", ty(default)));
+            }
+            out
+        }
+        GenericParamDefKind::Const { type_, default } => {
+            let default = default
+                .as_ref()
+                .map(|d| format!(" = {d}"))
+                .unwrap_or_default();
+            format!("const {}: {}{default}", p.name, ty(type_))
+        }
+    }
+}
+
+fn where_predicate(p: &WherePredicate) -> String {
+    match p {
+        WherePredicate::BoundPredicate {
+            type_,
+            bounds: b,
+            generic_params,
+        } => format!(
+            "{}{}: {}",
+            higher_ranked(generic_params),
+            ty(type_),
+            bounds(b)
+        ),
+        WherePredicate::LifetimePredicate { lifetime, outlives } => {
+            format!("{lifetime}: {}", outlives.join(" + "))
+        }
+        WherePredicate::EqPredicate { lhs, rhs } => format!("{} = {}", ty(lhs), term(rhs)),
+    }
+}
+
+fn join(parts: impl Iterator<Item = String>) -> String {
+    parts.collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        client::get_item::{Verbosity, get_item},
+        test_utils::docs_fixture,
+    };
+    use test_case::test_case;
+
+    #[test_case(
+        "axum_0.8.9.json.zst",
+        "axum::Router::route",
+        "fn route(self, path: &str, method_router: MethodRouter<S>) -> Self"
+    )]
+    #[test_case(
+        "axum_0.8.9.json.zst",
+        "axum::serve::Listener::accept",
+        "fn accept(&mut self) -> impl Future<Output = (Self::Io, Self::Addr)> + Send"
+    )]
+    #[test_case(
+        "axum_0.8.9.json.zst",
+        "axum::serve::serve",
+        "fn serve<L, M, S>(listener: L, make_service: M) -> Serve<L, M, S> where L: Listener, \
+         M: for<'a> Service<IncomingStream<'a, L>, Error = std::convert::Infallible, Response = S>, \
+         S: Service<axum_core::extract::Request, Response = axum_core::response::Response, \
+         Error = std::convert::Infallible> + Clone + Send + 'static, S::Future: Send"
+    )]
+    #[test_case(
+        "rand_0.9.2.json.zst",
+        "rand::seq::IndexedRandom::choose_multiple_array",
+        "fn choose_multiple_array<R, const N: usize>(&self, rng: &mut R) -> \
+         Option<[Self::Output; N]> where Self::Output: Clone + Sized, R: Rng + ?Sized"
+    )]
+    #[tokio::test]
+    async fn renders_function_signatures(
+        fixture: &str,
+        path: &str,
+        expected: &str,
+    ) -> anyhow::Result<()> {
+        let docs = docs_fixture(fixture).await?;
+        let path: Vec<&str> = path.split("::").collect();
+        let item = get_item(&docs, &path, Verbosity::Signature).expect("item exists");
+        assert_eq!(item.signature.as_deref(), Some(expected));
+        assert!(item.inner.is_none());
+        Ok(())
+    }
+}
