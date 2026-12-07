@@ -187,19 +187,23 @@ pub(crate) async fn get_docs(
             // back to reading just the version, which lets us report an
             // unsupported-version error precisely instead of a raw parse error.
             match parse_rustdoc_json(&path).await {
-                Ok(krate) if SUPPORTED_FORMAT_VERSIONS.contains(&krate.format_version) => {
+                Ok(docs) if SUPPORTED_FORMAT_VERSIONS.contains(&docs.format_version) => {
                     Ok(Arc::new(LoadedDocs {
-                        docs: krate,
+                        docs,
                         requested_target: target.map(str::to_string),
                         resolved_target,
                         target_fallback,
                     }))
                 }
-                Ok(krate) => Err(Error::UnsupportedRustdocJsonVersion(krate.format_version)),
+                Ok(docs) => Err(Error::unsupported_format(
+                    krate,
+                    version,
+                    docs.format_version,
+                )),
                 Err(parse_err) => {
                     let format_version = read_format_version_from_rustdoc_json(&path).await?;
                     if !SUPPORTED_FORMAT_VERSIONS.contains(&format_version) {
-                        Err(Error::UnsupportedRustdocJsonVersion(format_version))
+                        Err(Error::unsupported_format(krate, version, format_version))
                     } else {
                         Err(parse_err.into())
                     }
@@ -367,10 +371,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_format_version_below_supported_range() -> Result<()> {
+    #[test_case(53, "Try a newer version of the crate")]
+    #[test_case(rustdoc_types::FORMAT_VERSION + 1, "Update docs-rs-mcp")]
+    async fn rejects_format_version_outside_supported_range(
+        format_version: u32,
+        advice: &str,
+    ) -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(1, 0, 0);
-        let body = zstd::encode_all(&br#"{"format_version":53}"#[..], 0)?;
+        let body = zstd::encode_all(
+            format!(r#"{{"format_version":{format_version}}}"#).as_bytes(),
+            0,
+        )?;
 
         let _pinned_mock = env
             .server
@@ -399,7 +411,12 @@ mod tests {
         let err = get_docs(env.context(), "old", &version, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::UnsupportedRustdocJsonVersion(53)));
+        assert!(
+            matches!(err, Error::UnsupportedRustdocJsonVersion { format_version: v, .. } if v == format_version)
+        );
+        let message = err.to_string();
+        assert!(message.contains("old 1.0.0"), "{message}");
+        assert!(message.contains(advice), "{message}");
         Ok(())
     }
 

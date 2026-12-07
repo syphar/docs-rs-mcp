@@ -1,3 +1,4 @@
+use crate::client::get_docs::SUPPORTED_FORMAT_VERSIONS;
 use anyhow::anyhow;
 use reqwest::Url;
 use rmcp::ErrorData;
@@ -17,8 +18,12 @@ pub(crate) enum Error {
     #[error("resource not found")]
     ResourceNotFound(String),
 
-    #[error("unsupported rustdoc json version: {0}")]
-    UnsupportedRustdocJsonVersion(u32),
+    #[error("{}", unsupported_format_message(.krate, .version, *.format_version))]
+    UnsupportedRustdocJsonVersion {
+        krate: String,
+        version: semver::Version,
+        format_version: u32,
+    },
 
     #[error("item not found: {0}")]
     ItemNotFound(String),
@@ -34,6 +39,18 @@ pub(crate) enum Error {
 }
 
 impl Error {
+    pub(crate) fn unsupported_format(
+        krate: &str,
+        version: &semver::Version,
+        format_version: u32,
+    ) -> Self {
+        Error::UnsupportedRustdocJsonVersion {
+            krate: krate.to_string(),
+            version: version.clone(),
+            format_version,
+        }
+    }
+
     pub(crate) fn item_not_found<S, I>(path: I) -> Self
     where
         S: Into<String>,
@@ -52,7 +69,7 @@ impl From<Error> for ErrorData {
             Error::MissingMetadata(_) => ErrorData::resource_not_found(value.to_string(), None),
             Error::ResourceNotFound(_) => ErrorData::resource_not_found(value.to_string(), None),
             Error::ItemNotFound(_) => ErrorData::resource_not_found(value.to_string(), None),
-            Error::UnsupportedRustdocJsonVersion(_) => {
+            Error::UnsupportedRustdocJsonVersion { .. } => {
                 ErrorData::resource_not_found(value.to_string(), None)
             }
             Error::Io(error) => ErrorData::internal_error(error.to_string(), None),
@@ -71,7 +88,11 @@ impl From<Arc<Error>> for Error {
             Error::MissingMetadata(metadata) => Self::MissingMetadata(metadata.clone()),
             Error::ResourceNotFound(name) => Self::ResourceNotFound(name.clone()),
             Error::ItemNotFound(path) => Self::ItemNotFound(path.clone()),
-            Error::UnsupportedRustdocJsonVersion(v) => Self::UnsupportedRustdocJsonVersion(*v),
+            Error::UnsupportedRustdocJsonVersion {
+                krate,
+                version,
+                format_version,
+            } => Self::unsupported_format(krate, version, *format_version),
             // FIXME: how to keep the original error variant?
             Error::Http(error) => Self::Other(anyhow!(error.to_string())),
             Error::Io(error) => Self::Other(anyhow!(error.to_string())),
@@ -86,5 +107,30 @@ impl From<anyhow::Error> for Error {
             Ok(our_err) => our_err,
             Err(err) => Self::Other(err),
         }
+    }
+}
+
+/// Too-old and too-new formats need opposite advice: only the server can be
+/// updated, while old builds on docs.rs are never regenerated.
+fn unsupported_format_message(
+    krate: &str,
+    version: &semver::Version,
+    format_version: u32,
+) -> String {
+    let (min, max) = (
+        SUPPORTED_FORMAT_VERSIONS.start(),
+        SUPPORTED_FORMAT_VERSIONS.end(),
+    );
+    if format_version < *min {
+        format!(
+            "docs.rs only has rustdoc JSON format {format_version} for {krate} {version}; \
+             this server reads formats {min}-{max}. Try a newer version of the crate, \
+             or use `readme` / `find_examples` for this one."
+        )
+    } else {
+        format!(
+            "docs.rs serves rustdoc JSON format {format_version} for {krate} {version}, \
+             newer than this server supports ({min}-{max}). Update docs-rs-mcp."
+        )
     }
 }
