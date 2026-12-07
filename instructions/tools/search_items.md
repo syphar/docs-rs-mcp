@@ -3,7 +3,8 @@ to discover structs, traits, functions, modules, or re-exports when the exact pa
 unknown; use `get_item`, `list_methods`, or `list_module` to inspect a match.
 
 Returns target-resolution metadata, `{items: [{id, name, path, kind, aliases,
-reexport?}]}`, and `unexpanded_external_globs`. The same item can appear at canonical
+reexport?}]}`, and `unexpanded_external_globs`. Exact name matches come first; methods
+and associated items have `Type::name` or `Trait::name` paths that `get_item` accepts. The same item can appear at canonical
 and re-export paths; deduplicate by `id` only when that is desired. External glob
 re-exports are reported rather than expanded. Returns rustdoc-loading errors and
 requires an exact version. Set `target` only when the project target differs from the

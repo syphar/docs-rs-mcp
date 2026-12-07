@@ -1,6 +1,8 @@
 Return one rustdoc item by fully-qualified canonical or re-export path. Use for a
 specific item's signature, documentation, fields, variants, deprecation status, or
-doctest examples—not for discovering an unknown path.
+doctest examples—not for discovering an unknown path. Methods, associated items, and
+variants use `Type::name` or `Trait::name`; on a type, inherent methods are found
+before trait impl methods.
 
 Returns target-resolution metadata and `{item: {kind, name, path, id, inner,
 deprecation, span, attrs, docs?, examples?}}`; `inner` is structured rustdoc data whose

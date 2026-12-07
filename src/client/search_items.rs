@@ -1,5 +1,5 @@
 use crate::types::rustdoc_types::ItemKind;
-use rustdoc_types::{Id, ItemEnum};
+use rustdoc_types::{Id, ItemEnum, Type};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -43,6 +43,7 @@ pub(crate) fn search(
     limit: Option<usize>,
 ) -> Vec<Match> {
     let query_lower = query.map(|q| q.to_lowercase());
+    let member_paths = member_paths(docs);
 
     let mut matches: Vec<Match> = docs
         .index
@@ -58,11 +59,12 @@ pub(crate) fn search(
                 return None;
             }
 
-            let path = docs
-                .paths
-                .get(&item.id)
-                .map(|summary| summary.path.join("::"))
-                .or_else(|| item.name.clone())?;
+            let path = match (docs.paths.get(&item.id), member_paths.get(&item.id)) {
+                (Some(summary), _) => summary.path.join("::"),
+                // Members of impls on unnamed types can't be looked up.
+                (None, Some(member_path)) => member_path.clone()?,
+                (None, None) => item.name.clone()?,
+            };
             let name = item.name.clone().unwrap_or_default();
             let aliases = aliases_of(item);
 
@@ -83,9 +85,27 @@ pub(crate) fn search(
 
     collect_reexports(docs, query_lower.as_deref(), kind_filter, &mut matches);
 
+    // Exact name matches first (same case before other case), then name
+    // prefixes, then everything else.
+    let rank = |m: &Match| {
+        let (Some(query), Some(q)) = (query, query_lower.as_deref()) else {
+            return 0;
+        };
+        let name = m.name.to_lowercase();
+        if m.name == query {
+            0
+        } else if name == q {
+            1
+        } else if name.starts_with(q) {
+            2
+        } else {
+            3
+        }
+    };
     matches.sort_by(|left, right| {
-        left.path
-            .cmp(&right.path)
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| left.path.cmp(&right.path))
             .then_with(|| left.kind.cmp(&right.kind))
             .then_with(|| left.id.cmp(&right.id))
     });
@@ -95,6 +115,36 @@ pub(crate) fn search(
     }
 
     matches
+}
+
+/// `Parent::name` paths for methods, associated items and enum variants, which
+/// rustdoc leaves out of `paths`. `get_item` resolves the same form. Members
+/// of impls whose `Self` type has no path (e.g. `&mut T`) map to `None`.
+fn member_paths(docs: &rustdoc_types::Crate) -> HashMap<Id, Option<String>> {
+    let path_of = |id: &Id| docs.paths.get(id).map(|s| s.path.join("::"));
+    let mut out = HashMap::new();
+    for item in docs.index.values() {
+        let (parent, members) = match &item.inner {
+            ItemEnum::Trait(t) => (path_of(&item.id), &t.items),
+            ItemEnum::Enum(e) => (path_of(&item.id), &e.variants),
+            ItemEnum::Impl(imp) => match &imp.for_ {
+                Type::ResolvedPath(p) if imp.blanket_impl.is_none() => (path_of(&p.id), &imp.items),
+                _ => (None, &imp.items),
+            },
+            _ => continue,
+        };
+        for id in members {
+            let Some(name) = docs.index.get(id).and_then(|m| m.name.as_deref()) else {
+                continue;
+            };
+            let path = parent.as_ref().map(|parent| format!("{parent}::{name}"));
+            let entry = out.entry(*id).or_insert(None);
+            if entry.is_none() {
+                *entry = path;
+            }
+        }
+    }
+    out
 }
 
 fn matches_query<I, S>(query: Option<&str>, name: &str, path: &str, aliases: I) -> bool
@@ -497,6 +547,31 @@ mod tests {
     use crate::test_utils::docs_fixture;
     use anyhow::Result;
     use pretty_assertions::assert_eq;
+
+    #[tokio::test]
+    async fn test_method_results_rank_exact_first_and_resolve() -> Result<()> {
+        use crate::client::get_item::{Verbosity, get_item};
+
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let matches = search(&docs, Some("route"), None, Some(50));
+
+        assert_eq!(matches[0].name, "route");
+        assert!(
+            matches
+                .iter()
+                .any(|m| m.path == "axum::routing::Router::route"),
+            "Router::route has a usable path"
+        );
+        for m in &matches {
+            let path: Vec<&str> = m.path.split("::").collect();
+            assert!(
+                get_item(&docs, &path, Verbosity::Signature).is_some(),
+                "search result path {} resolves with get_item",
+                m.path
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_list_modules() -> Result<()> {

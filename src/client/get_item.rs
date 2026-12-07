@@ -1,6 +1,6 @@
 use crate::types::rustdoc_types::ItemKind;
 use rmcp::schemars;
-use rustdoc_types::{Id, ItemEnum};
+use rustdoc_types::{Id, Impl, ItemEnum};
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -105,7 +105,57 @@ pub(crate) fn resolve_item<'a>(
         return Some((id, item));
     }
     // Slow path: walk from root, following `pub use` chains.
-    walk_from_root(docs, path)
+    if let Some(found) = walk_from_root(docs, path) {
+        return Some(found);
+    }
+    // Methods, associated items and variants (`Type::method`,
+    // `Trait::method`, `Enum::Variant`) aren't in `paths` or module children,
+    // so look the last segment up on the parent item.
+    let (name, parent) = path.split_last()?;
+    if parent.is_empty() {
+        return None;
+    }
+    let (_, parent) = resolve_item(docs, parent)?;
+    find_member(docs, parent, name)
+}
+
+/// Find a member named `name` on a trait or type. For types, enum variants
+/// come first, then inherent impls, then trait impls; blanket impls are
+/// skipped.
+fn find_member<'a>(
+    docs: &'a rustdoc_types::Crate,
+    parent: &rustdoc_types::Item,
+    name: &str,
+) -> Option<(Id, &'a rustdoc_types::Item)> {
+    let named = |id: &Id| {
+        docs.index
+            .get(id)
+            .filter(|item| item.name.as_deref() == Some(name))
+            .map(|item| (*id, item))
+    };
+    let (variants, impl_ids): (&[Id], &[Id]) = match &parent.inner {
+        ItemEnum::Trait(t) => return t.items.iter().find_map(named),
+        ItemEnum::Enum(e) => (&e.variants, &e.impls),
+        ItemEnum::Struct(s) => (&[], &s.impls),
+        ItemEnum::Union(u) => (&[], &u.impls),
+        ItemEnum::Primitive(p) => (&[], &p.impls),
+        _ => return None,
+    };
+    if let Some(found) = variants.iter().find_map(named) {
+        return Some(found);
+    }
+    let impls: Vec<&Impl> = impl_ids
+        .iter()
+        .filter_map(|id| match &docs.index.get(id)?.inner {
+            ItemEnum::Impl(imp) if imp.blanket_impl.is_none() => Some(imp),
+            _ => None,
+        })
+        .collect();
+    let inherent = impls.iter().filter(|imp| imp.trait_.is_none());
+    let trait_impls = impls.iter().filter(|imp| imp.trait_.is_some());
+    inherent
+        .chain(trait_impls)
+        .find_map(|imp| imp.items.iter().find_map(named))
 }
 
 fn walk_from_root<'a>(
@@ -218,6 +268,7 @@ mod tests {
     use super::*;
     use crate::test_utils::docs_fixture;
     use anyhow::Result;
+    use test_case::test_case;
 
     #[tokio::test]
     async fn test_canonical_path() -> Result<()> {
@@ -259,6 +310,21 @@ mod tests {
             "Multipart's docs should contain one Rust code block"
         );
         assert!(item.examples[0].contains("Multipart"));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[test_case(&["axum", "routing", "Router", "route"], ItemKind::Function; "inherent method")]
+    #[test_case(&["axum", "Router", "route"], ItemKind::Function; "method via re-exported type")]
+    #[test_case(&["axum", "routing", "Router", "clone"], ItemKind::Function; "trait impl method")]
+    #[test_case(&["axum", "handler", "Handler", "call"], ItemKind::Function; "trait method")]
+    async fn test_member_paths(path: &[&str], kind: ItemKind) -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        let item = get_item(&docs, path, Verbosity::Signature).expect("member resolves");
+        assert_eq!(item.kind, kind);
+        assert_eq!(item.name.as_deref(), path.last().copied());
 
         Ok(())
     }
