@@ -54,12 +54,20 @@ strings.
 - **All fetches are cached.** rustdoc JSON, crate sources, and version
   resolutions live under the user's cache dir; subsequent calls are local.
 
-## known limitations
+## Known limitations
 
-Right now, we're using just one version of rustdoc-types, which means we can
-only handle the rustdoc json output from nighty versions >= `2025-08-02`.
+docs.rs builds rustdoc JSON with the nightly of the day, so its format version
+depends on when a crate version was built. docs.rs never rebuilds old releases
+in newer formats.
 
-When the docs.rs build is older, we will raise an error.
+This server reads rustdoc JSON formats 54 through 61. It asks docs.rs for the
+newest of these first, and falls back to the newest format docs.rs has for
+that build.
+
+- **Older formats** (builds from before format 54, mid-2025) fail with an error
+  that suggests a newer version of the crate, or `readme` / `find_examples`,
+  which don't need rustdoc JSON.
+- **Newer formats** fail with an error asking to update docs-rs-mcp.
 
 ## Installation
 
@@ -156,15 +164,29 @@ A few hard rules baked into the descriptions:
   version is unavailable or unsupported, report that instead of substituting a newer
   release.
 
-## Building & testing
+## Development
+
+The Rust toolchain is pinned in `rust-toolchain.toml` (rustup installs it on
+the first `cargo` call). Other tools (`just`, `cargo-nextest`) are pinned in
+`mise.toml`:
 
 ```sh
-cargo build
-cargo nextest run --bin docs-rs-mcp
+mise install
+just format   # check formatting; fixes it locally, but still fails
+just lint     # clippy, warnings are errors
+just test     # cargo nextest
 ```
 
-Tests use checked-in `.crate` fixtures and a mockito-backed test server, so
-they run offline.
+CI runs the same recipes.
+
+Tests use checked-in fixtures (`.crate` files, and rustdoc JSON in formats 54,
+56 and 61) and a mockito-backed test server, so they run offline. The tests
+parse the older fixtures too: if a `rustdoc-types` update adds a required field
+that breaks them, extend the compatibility shim in `src/client/get_docs.rs`.
+
+GitHub Actions versions are pinned in `.github/workflows/actions.lock`. After
+changing a workflow, regenerate it with
+[`gh actions-lock`](https://github.com/github/gh-actions-lock); CI verifies it.
 
 ## License
 
