@@ -34,10 +34,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.3
-      - name: Install Rust toolchain (stable + rustfmt)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -46,10 +42,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.3
-      - name: Install Rust toolchain (stable + clippy)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2.9.1
       - name: Run clippy
@@ -60,8 +52,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.3
-      - name: Install Rust toolchain (stable)
-        uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2.9.1
       - name: Install cargo-nextest
