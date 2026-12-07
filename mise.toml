@@ -1,0 +1,11 @@
+# Development tools managed by mise: https://mise.jdx.dev
+#
+# Install them with `mise install`. Rust itself is managed by rustup, using the
+# version pinned in rust-toolchain.toml.
+[settings]
+cargo.binstall = true
+cargo.binstall_native = true
+cargo.binstall_quickinstall = true
+
+[tools]
+"cargo:cargo-nextest" = "0.9.152"
