@@ -28,10 +28,10 @@ pub(crate) enum Error {
     #[error("item not found: {0}")]
     ItemNotFound(String),
 
-    #[error("http error")]
+    #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
-    #[error("i/o error")]
+    #[error("i/o error: {0}")]
     Io(#[from] io::Error),
 
     #[error("other error: {0}")]
