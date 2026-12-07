@@ -54,7 +54,7 @@ fn parse_seconds(value: &str) -> Result<Duration, num::ParseIntError> {
 /// (in that order of precedence). The flag names line up 1:1 with the
 /// [`Config`] fields so clap's output can be merged straight into figment.
 #[serde_as]
-#[derive(Parser, Serialize, Deserialize)]
+#[derive(Clone, Parser, Serialize, Deserialize)]
 #[command(name = APP_NAME, version, about)]
 pub(crate) struct Config {
     /// Directory for cached rustdoc JSON and manifests.

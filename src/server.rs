@@ -18,14 +18,14 @@ use crate::{
     },
 };
 use rmcp::{
-    ErrorData as McpError, ServerHandler,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    ErrorData as McpError, RoleServer, ServerHandler,
+    handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
     model::*,
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 
 pub struct DocsServer {
-    #[allow(dead_code)]
     tool_router: ToolRouter<DocsServer>,
     config: Context,
 }
@@ -176,12 +176,83 @@ impl ServerHandler for DocsServer {
             ))
             .with_instructions(include_str!("../instructions/server.md").to_string())
     }
+
+    /// Return failures of known tools as tool results (`isError: true`)
+    /// instead of JSON-RPC errors: clients usually hide protocol errors from
+    /// the model, so it couldn't see why a call failed. Unknown tools stay
+    /// protocol errors.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let known = self.tool_router.get(&request.name).is_some();
+        let name = request.name.clone();
+        match self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+        {
+            Err(err) if known => {
+                tracing::warn!(tool = %name, code = ?err.code, message = %err.message, "tool call failed");
+                Ok(CallToolResult::error(vec![ContentBlock::text(err.message)]).into())
+            }
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::test_env;
+    use rmcp::ServiceExt as _;
     use std::fs;
+
+    #[tokio::test]
+    async fn tool_failures_are_tool_results_and_unknown_tools_are_protocol_errors()
+    -> anyhow::Result<()> {
+        let mut env = test_env().await?;
+        let _mock = env
+            .server
+            .mock("GET", "/crate/missing/*/status.json")
+            .with_status(404)
+            .create();
+        let context = Context::new(env.context().config().clone()).await?;
+
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(async move {
+            DocsServer::new(context)
+                .serve(server_io)
+                .await?
+                .waiting()
+                .await?;
+            anyhow::Ok(())
+        });
+        let client = ().serve(client_io).await?;
+
+        let args = serde_json::json!({ "krate": "missing", "req": "*" });
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("resolve_version")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await?;
+        assert_eq!(result.is_error, Some(true));
+        let text = result.content[0].as_text().unwrap().text.clone();
+        assert!(text.contains("crate or version not found"), "{text}");
+
+        assert!(
+            client
+                .call_tool(CallToolRequestParams::new("no_such_tool"))
+                .await
+                .is_err()
+        );
+
+        client.cancel().await?;
+        server.await??;
+        Ok(())
+    }
 
     #[test]
     fn tool_descriptions_match_instruction_files() {
