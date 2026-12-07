@@ -78,7 +78,7 @@ cargo install docs-rs-mcp
 Or build from source:
 
 ```sh
-git clone https://github.com/rust-lang/docs-rs-mcp
+git clone https://github.com/syphar/docs-rs-mcp
 cd docs-rs-mcp
 cargo install --path .
 ```
