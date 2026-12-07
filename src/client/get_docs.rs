@@ -83,13 +83,20 @@ async fn read_format_version_from_rustdoc_json(path: impl AsRef<Path>) -> Result
 /// build a rustdoc json download url.
 ///
 /// We don't know the default target of the crate, so without specific target,
-/// we leave it empty.
-pub(crate) fn build_download_url(krate: &str, version: &str, target: Option<&str>) -> String {
-    if let Some(target) = target {
-        format!("/crate/{krate}/{version}/{target}/json.zst")
-    } else {
-        format!("/crate/{krate}/{version}/json.zst")
-    }
+/// we leave it empty. Without `format_version`, docs.rs serves the newest
+/// format it has for the build.
+pub(crate) fn build_download_url(
+    krate: &str,
+    version: &str,
+    target: Option<&str>,
+    format_version: Option<u32>,
+) -> String {
+    let target = target.map(|t| format!("/{t}")).unwrap_or_default();
+    let json = match format_version {
+        Some(format_version) => format!("json/{format_version}.zst"),
+        None => "json.zst".to_string(),
+    };
+    format!("/crate/{krate}/{version}{target}/{json}")
 }
 
 #[instrument(skip(context))]
@@ -112,15 +119,26 @@ async fn fetch_rustdoc_json(
     }
 
     fs::create_dir_all(&target_dir).await?;
-    let url = context
-        .config()
-        .docs_rs_server
-        .join(&build_download_url(krate, &version, target))
-        .context("can't build download url")?;
+    let url = |format_version| {
+        context
+            .config()
+            .docs_rs_server
+            .join(&build_download_url(krate, &version, target, format_version))
+            .context("can't build download url")
+    };
 
-    debug!(%url, target_path=%target_path.display(), "downloading rustdoc json");
-
-    download(url, &target_path).await?;
+    // docs.rs can keep several formats per build. Prefer the one our
+    // `rustdoc_types` was made for, and fall back to the newest it has.
+    let pinned = url(Some(rustdoc_types::FORMAT_VERSION))?;
+    debug!(url=%pinned, target_path=%target_path.display(), "downloading rustdoc json");
+    match download(pinned, &target_path).await {
+        Err(Error::VersionNotFound(_)) => {
+            let url = url(None)?;
+            debug!(%url, "pinned format not found, downloading newest format");
+            download(url, &target_path).await?;
+        }
+        result => result?,
+    }
 
     Ok(target_path)
 }
@@ -261,7 +279,13 @@ mod tests {
             .server
             .mock(
                 "GET",
-                build_download_url("axum", &version.to_string(), target).as_str(),
+                build_download_url(
+                    "axum",
+                    &version.to_string(),
+                    target,
+                    Some(rustdoc_types::FORMAT_VERSION),
+                )
+                .as_str(),
             )
             .with_status(200)
             .with_body_from_file(&fixure_path)
@@ -286,19 +310,32 @@ mod tests {
         let version = semver::Version::new(0, 8, 9);
         let fixture_path = fixture("axum_0.8.9.json.zst")?;
 
-        let _target_mock = env
-            .server
-            .mock(
-                "GET",
-                build_download_url("axum", &version.to_string(), Some("missing-target")).as_str(),
-            )
-            .with_status(404)
-            .create();
+        let _target_mocks = [Some(rustdoc_types::FORMAT_VERSION), None].map(|format_version| {
+            env.server
+                .mock(
+                    "GET",
+                    build_download_url(
+                        "axum",
+                        &version.to_string(),
+                        Some("missing-target"),
+                        format_version,
+                    )
+                    .as_str(),
+                )
+                .with_status(404)
+                .create()
+        });
         let _default_mock = env
             .server
             .mock(
                 "GET",
-                build_download_url("axum", &version.to_string(), None).as_str(),
+                build_download_url(
+                    "axum",
+                    &version.to_string(),
+                    None,
+                    Some(rustdoc_types::FORMAT_VERSION),
+                )
+                .as_str(),
             )
             .with_status(200)
             .with_body_from_file(&fixture_path)
@@ -335,11 +372,25 @@ mod tests {
         let version = semver::Version::new(1, 0, 0);
         let body = zstd::encode_all(&br#"{"format_version":53}"#[..], 0)?;
 
+        let _pinned_mock = env
+            .server
+            .mock(
+                "GET",
+                build_download_url(
+                    "old",
+                    &version.to_string(),
+                    None,
+                    Some(rustdoc_types::FORMAT_VERSION),
+                )
+                .as_str(),
+            )
+            .with_status(404)
+            .create();
         let _mock = env
             .server
             .mock(
                 "GET",
-                build_download_url("old", &version.to_string(), None).as_str(),
+                build_download_url("old", &version.to_string(), None, None).as_str(),
             )
             .with_status(200)
             .with_body(body)
@@ -349,6 +400,43 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::UnsupportedRustdocJsonVersion(53)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_newest_format_when_pinned_format_is_missing() -> Result<()> {
+        let mut env = test_env().await?;
+        let version = semver::Version::new(1, 0, 100);
+
+        let pinned_mock = env
+            .server
+            .mock(
+                "GET",
+                build_download_url(
+                    "anyhow",
+                    &version.to_string(),
+                    None,
+                    Some(rustdoc_types::FORMAT_VERSION),
+                )
+                .as_str(),
+            )
+            .with_status(404)
+            .create();
+        let newest_mock = env
+            .server
+            .mock(
+                "GET",
+                build_download_url("anyhow", &version.to_string(), None, None).as_str(),
+            )
+            .with_status(200)
+            .with_body_from_file(fixture("anyhow_1.0.100.json.zst")?)
+            .create();
+
+        let docs = get_docs(env.context(), "anyhow", &version, None).await?;
+
+        assert_eq!(docs.format_version, 56);
+        pinned_mock.assert();
+        newest_mock.assert();
         Ok(())
     }
 }
