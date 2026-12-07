@@ -1,19 +1,17 @@
-use crate::client::get_item::resolve_item;
-use rustdoc_types::{Generics, ItemEnum, Type};
+use crate::client::{get_item::resolve_item, render};
+use rustdoc_types::{ItemEnum, Type};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Implementor {
-    /// Best-effort rendered path of the implementing type when it's a simple
-    /// `ResolvedPath` (e.g. `"alloc::vec::Vec"`). For complex types
-    /// (references, tuples, raw pointers, fn pointers, generic projections),
-    /// this is `None` — inspect `for_type` for the structured form.
+    /// Path of the implementing type when it's a named type (e.g.
+    /// `"alloc::vec::Vec"`). `None` for references, tuples, generic params
+    /// (blanket impls) and other unnamed types; `signature` covers those.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) type_path: Option<String>,
-    /// Full structured rustdoc representation of the implementing type. Use
-    /// this when `type_path` is `None` or when you need generic args.
-    pub(crate) for_type: Type,
-    pub(crate) generics: Generics,
+    /// The impl header as Rust source, e.g.
+    /// `impl<'de, E> Deserializer<'de> for BoolDeserializer<E> where E: Error`.
+    pub(crate) signature: String,
 }
 
 /// List types that implement the trait at `trait_path`. Returns `None` when
@@ -26,7 +24,7 @@ pub(crate) struct Implementor {
 ///     limit of single-crate rustdoc JSON.
 ///   - Blanket impls (`impl<T: Bound> ThisTrait for T`) show up with the
 ///     blanket's `for_` (typically a generic param), so `type_path` will be
-///     `None`; check `for_type` for the structured form.
+///     `None`; `signature` shows the bounds.
 pub(crate) fn list_implementors(
     docs: &rustdoc_types::Crate,
     trait_path: &[&str],
@@ -45,17 +43,25 @@ pub(crate) fn list_implementors(
                 return None;
             };
             let type_path = match &imp.for_ {
-                Type::ResolvedPath(p) => Some(p.path.clone()),
+                Type::ResolvedPath(p) => Some(
+                    docs.paths
+                        .get(&p.id)
+                        .map(|summary| summary.path.join("::"))
+                        .unwrap_or_else(|| p.path.clone()),
+                ),
                 _ => None,
             };
             Some(Implementor {
                 type_path,
-                for_type: imp.for_.clone(),
-                generics: imp.generics.clone(),
+                signature: render::impl_header(imp),
             })
         })
         .collect();
-    out.sort_by(|a, b| a.type_path.cmp(&b.type_path));
+    out.sort_by(|a, b| {
+        a.type_path
+            .cmp(&b.type_path)
+            .then_with(|| a.signature.cmp(&b.signature))
+    });
     Some(out)
 }
 

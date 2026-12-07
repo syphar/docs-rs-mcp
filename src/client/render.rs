@@ -5,17 +5,64 @@
 use rustdoc_types::{
     Abi, AssocItemConstraint, AssocItemConstraintKind, DynTrait, Function, FunctionHeader,
     FunctionPointer, GenericArg, GenericArgs, GenericBound, GenericParamDef, GenericParamDefKind,
-    Path, PreciseCapturingArg, Term, TraitBoundModifier, Type, WherePredicate,
+    Generics, Impl, Path, PreciseCapturingArg, Term, TraitBoundModifier, Type, WherePredicate,
 };
 
 /// `fn name<..>(..) -> .. where ..`, including `const`/`async`/`unsafe`/`extern`.
 pub(crate) fn function(name: &str, f: &Function) -> String {
-    let params: Vec<&GenericParamDef> = f
-        .generics
+    let mut out = header(&f.header);
+    out.push_str("fn ");
+    out.push_str(name);
+    out.push_str(&generic_params(&f.generics));
+    let mut inputs: Vec<String> = f.sig.inputs.iter().map(|(n, t)| input(n, t)).collect();
+    if f.sig.is_c_variadic {
+        inputs.push("...".to_string());
+    }
+    out.push_str(&format!("({})", inputs.join(", ")));
+    if let Some(output) = &f.sig.output {
+        out.push_str(&format!(" -> {}", ty(output)));
+    }
+    out.push_str(&where_clause(&f.generics));
+    out
+}
+
+/// `impl<..> Trait for Type where ..`, including `unsafe` and `!Trait`.
+pub(crate) fn impl_header(imp: &Impl) -> String {
+    let mut out = String::new();
+    if imp.is_unsafe {
+        out.push_str("unsafe ");
+    }
+    out.push_str("impl");
+    // Impl generics can't have defaults; auto-trait impls copy them from the type.
+    let mut generics = imp.generics.clone();
+    for param in &mut generics.params {
+        match &mut param.kind {
+            GenericParamDefKind::Type { default, .. } => *default = None,
+            GenericParamDefKind::Const { default, .. } => *default = None,
+            GenericParamDefKind::Lifetime { .. } => {}
+        }
+    }
+    out.push_str(&generic_params(&generics));
+    out.push(' ');
+    if let Some(trait_) = &imp.trait_ {
+        if imp.is_negative {
+            out.push('!');
+        }
+        out.push_str(&format!("{} for ", path(trait_)));
+    }
+    // Blanket impls are copied onto each type with `for_` set to that type;
+    // `blanket_impl` holds the type actually written (`for T`).
+    out.push_str(&ty(imp.blanket_impl.as_ref().unwrap_or(&imp.for_)));
+    out.push_str(&where_clause(&imp.generics));
+    out
+}
+
+/// `<A, B: Bound>`, or empty. `impl Trait` arguments show up as synthetic
+/// params; the argument type already says `impl Trait`.
+fn generic_params(generics: &Generics) -> String {
+    let params: Vec<String> = generics
         .params
         .iter()
-        // `impl Trait` arguments show up as synthetic params; the argument
-        // type already says `impl Trait`.
         .filter(|p| {
             !matches!(
                 p.kind,
@@ -25,31 +72,24 @@ pub(crate) fn function(name: &str, f: &Function) -> String {
                 }
             )
         })
+        .map(generic_param)
         .collect();
-    let mut out = header(&f.header);
-    out.push_str("fn ");
-    out.push_str(name);
-    if !params.is_empty() {
-        out.push_str(&format!(
-            "<{}>",
-            join(params.into_iter().map(generic_param))
-        ));
+    if params.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", params.join(", "))
     }
-    let mut inputs: Vec<String> = f.sig.inputs.iter().map(|(n, t)| input(n, t)).collect();
-    if f.sig.is_c_variadic {
-        inputs.push("...".to_string());
+}
+
+fn where_clause(generics: &Generics) -> String {
+    if generics.where_predicates.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " where {}",
+            join(generics.where_predicates.iter().map(where_predicate))
+        )
     }
-    out.push_str(&format!("({})", inputs.join(", ")));
-    if let Some(output) = &f.sig.output {
-        out.push_str(&format!(" -> {}", ty(output)));
-    }
-    if !f.generics.where_predicates.is_empty() {
-        out.push_str(" where ");
-        out.push_str(&join(
-            f.generics.where_predicates.iter().map(where_predicate),
-        ));
-    }
-    out
 }
 
 fn header(h: &FunctionHeader) -> String {
@@ -334,10 +374,57 @@ fn join(parts: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use crate::{
-        client::get_item::{Verbosity, get_item},
+        client::{
+            get_item::{Verbosity, get_item},
+            list_implementors::list_implementors,
+            list_impls::list_impls,
+        },
         test_utils::docs_fixture,
     };
     use test_case::test_case;
+
+    #[test_case("axum_0.8.9.json.zst", "axum::Router", "impl<S> Clone for Router<S>")]
+    #[test_case(
+        "anyhow_1.0.100.json.zst",
+        "anyhow::Chain",
+        "impl<'a> !Send for Chain<'a>"
+    )]
+    #[test_case(
+        "anyhow_1.0.100.json.zst",
+        "anyhow::Error",
+        "impl<T, U> Into<U> for T where U: From<T>"
+    )]
+    #[test_case(
+        "axum_0.8.9.json.zst",
+        "axum::routing::RouterAsService",
+        "impl<'a, B, S> !RefUnwindSafe for RouterAsService<'a, B, S>"
+    )]
+    #[tokio::test]
+    async fn renders_impl_headers(fixture: &str, path: &str, expected: &str) -> anyhow::Result<()> {
+        let docs = docs_fixture(fixture).await?;
+        let path: Vec<&str> = path.split("::").collect();
+        let impls = list_impls(&docs, &path).expect("type exists");
+        let headers: Vec<&str> = impls.iter().map(|i| i.signature.as_str()).collect();
+        assert!(
+            headers.contains(&expected),
+            "{expected} not in {headers:#?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn renders_implementor_headers() -> anyhow::Result<()> {
+        let docs_rand = docs_fixture("rand_0.9.2.json.zst").await?;
+        let fill = list_implementors(&docs_rand, &["rand", "Fill"]).expect("Fill exists");
+        let headers: Vec<&str> = fill.iter().map(|i| i.signature.as_str()).collect();
+        assert!(headers.contains(&"impl Fill for [bool]"), "{headers:#?}");
+        let slice = fill
+            .iter()
+            .find(|i| i.signature == "impl Fill for [bool]")
+            .unwrap();
+        assert_eq!(slice.type_path, None);
+        Ok(())
+    }
 
     #[test_case(
         "axum_0.8.9.json.zst",

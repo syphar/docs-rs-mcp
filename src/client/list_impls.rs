@@ -1,12 +1,13 @@
-use crate::client::get_item::resolve_item;
-use rustdoc_types::{Generics, Id, ItemEnum};
+use crate::client::{get_item::resolve_item, render};
+use rustdoc_types::{Id, ItemEnum};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Impl {
     /// Path of the trait being implemented (e.g. `"core::clone::Clone"`).
     pub(crate) trait_path: String,
-    pub(crate) generics: Generics,
+    /// The impl header as Rust source, e.g. `impl<T> From<T> for T`.
+    pub(crate) signature: String,
     /// Auto-derived by the compiler (typically auto-trait impls like `Send`,
     /// `Sync`, `Unpin`).
     pub(crate) is_synthetic: bool,
@@ -32,8 +33,12 @@ pub(crate) fn list_impls(docs: &rustdoc_types::Crate, type_path: &[&str]) -> Opt
             };
             let trait_ = imp.trait_.as_ref()?;
             Some(Impl {
-                trait_path: trait_.path.clone(),
-                generics: imp.generics.clone(),
+                trait_path: docs
+                    .paths
+                    .get(&trait_.id)
+                    .map(|summary| summary.path.join("::"))
+                    .unwrap_or_else(|| trait_.path.clone()),
+                signature: render::impl_header(imp),
                 is_synthetic: imp.is_synthetic,
                 is_blanket: imp.blanket_impl.is_some(),
             })
