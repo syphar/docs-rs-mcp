@@ -19,6 +19,7 @@ const HOST_TARGET: &str = env!("BUILD_TARGET");
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ListModuleArgs {
     /// Name of the crate on crates.io / docs.rs.
+    #[serde(alias = "name", alias = "crate")]
     pub(crate) krate: String,
     /// Exact crate version (e.g. "1.2.3"). Not a semver requirement — call
     /// `resolve_version` first to turn a requirement into a concrete version.

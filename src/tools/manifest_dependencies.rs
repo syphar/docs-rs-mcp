@@ -7,6 +7,7 @@ use serde::Serialize;
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ManifestDependenciesArgs {
     /// Name of the crate on crates.io.
+    #[serde(alias = "name", alias = "crate")]
     pub(crate) krate: String,
     /// Exact crate version. Use `resolve_version` first if you only have a
     /// semver requirement.

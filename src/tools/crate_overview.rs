@@ -19,6 +19,7 @@ const HOST_TARGET: &str = env!("BUILD_TARGET");
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct CrateOverviewArgs {
+    #[serde(alias = "name", alias = "crate")]
     pub(crate) krate: String,
     pub(crate) version: Version,
     #[serde(default, skip_serializing_if = "Option::is_none")]

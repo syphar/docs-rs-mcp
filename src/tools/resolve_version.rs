@@ -8,6 +8,7 @@ use std::sync::Arc;
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ResolveVersionArgs {
     /// Name of the crate on crates.io / docs.rs.
+    #[serde(alias = "name", alias = "crate")]
     pub(crate) krate: String,
     /// Semver requirement. A fully-qualified bare version such as "1.2.3"
     /// is treated as an exact match. Partial versions and explicit

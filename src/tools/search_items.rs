@@ -21,6 +21,7 @@ const HOST_TARGET: &str = env!("BUILD_TARGET");
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct SearchItemsArgs {
     /// Name of the crate on crates.io / docs.rs.
+    #[serde(alias = "name", alias = "crate")]
     pub(crate) krate: String,
     /// Exact crate version to load rustdoc JSON for (e.g. "1.2.3"). This is
     /// not a semver requirement — ranges like "^1.2" or "*" are not accepted.
