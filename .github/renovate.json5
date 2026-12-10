@@ -13,4 +13,17 @@
     extends: ["schedule:weekly"],
     groupName: "lockfile maintenance",
   },
+  packageRules: [
+    {
+      // one weekly PR for all actions; Renovate also regenerates actions.lock
+      matchManagers: ["github-actions"],
+      groupName: "github actions",
+    },
+    {
+      // A new rustdoc JSON format on docs.rs is rejected until we update, so
+      // don't wait a week for it.
+      matchPackageNames: ["rustdoc-types"],
+      extends: ["schedule:daily"],
+    },
+  ],
 }
