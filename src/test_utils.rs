@@ -4,10 +4,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use reqwest::Url;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 use tokio::task::spawn_blocking;
 
 pub(crate) struct TestEnv {
@@ -30,11 +27,10 @@ pub(crate) async fn test_env() -> Result<TestEnv> {
     let config = Config {
         cache_dir: cache_dir.path().to_path_buf(),
         log_dir: cache_dir.path().join("logs"),
-        docs_rs_server: server_url.clone(),
-        resolver_cache_ttl: Duration::from_secs(0),
     };
 
-    let context = Context::new(config).await?;
+    let mut context = Context::new(config).await?;
+    context.docs_rs_server = server_url;
     // Crate downloads go to `/crates/<name>/<name>-<version>.crate` on the
     // mock server, instead of crates.io's index config.
     context

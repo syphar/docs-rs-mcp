@@ -140,7 +140,6 @@ async fn fetch_rustdoc_json(
     fs::create_dir_all(&target_dir).await?;
     let url = |format_version| {
         context
-            .config()
             .docs_rs_server
             .join(&build_download_url(krate, &version, target, format_version))
             .context("can't build download url")

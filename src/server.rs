@@ -218,7 +218,8 @@ mod tests {
             .mock("GET", "/crate/missing/*/status.json")
             .with_status(404)
             .create();
-        let context = Context::new(env.context().config().clone()).await?;
+        let mut context = Context::new(env.context().config().clone()).await?;
+        context.docs_rs_server = env.context().docs_rs_server.clone();
 
         let (server_io, client_io) = tokio::io::duplex(64 * 1024);
         let server = tokio::spawn(async move {

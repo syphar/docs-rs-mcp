@@ -19,7 +19,6 @@ pub(crate) async fn get_docs_status(
     let response = CLIENT
         .get(
             context
-                .config()
                 .docs_rs_server
                 .join(&format!("/crate/{krate}/{req_version}/status.json"))?,
         )

@@ -8,8 +8,7 @@ use directories::BaseDirs;
 use moka::future::Cache;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_with::{DurationSeconds, serde_as};
-use std::{fmt, num, path::PathBuf, sync::Arc, time::Duration};
+use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{fs, sync::OnceCell};
 
 #[derive(PartialEq, Eq, Hash)]
@@ -19,8 +18,13 @@ pub(crate) struct DocsKey {
     pub(crate) target: Option<String>,
 }
 
+/// How long version resolution results are cached in memory.
+const RESOLVER_CACHE_TTL: Duration = Duration::from_secs(3600);
+
 pub(crate) struct Context {
     config: Config,
+    /// Base URL of docs.rs. Only tests point it elsewhere.
+    pub(crate) docs_rs_server: Url,
     pub(crate) resolver_cache: Cache<(String, semver::VersionReq), Arc<Option<Status>>>,
     pub(crate) rustdoc_json_cache: Cache<DocsKey, Arc<LoadedDocs>>,
     pub(crate) cargo_manifest_cache: Cache<DocsKey, Arc<cargo_manifest::Manifest>>,
@@ -36,13 +40,12 @@ impl Context {
         fs::create_dir_all(&config.log_dir).await?;
 
         Ok(Self {
-            resolver_cache: Cache::builder()
-                .time_to_live(config.resolver_cache_ttl)
-                .build(),
+            resolver_cache: Cache::builder().time_to_live(RESOLVER_CACHE_TTL).build(),
             rustdoc_json_cache: Cache::builder().build(),
             cargo_manifest_cache: Cache::builder().build(),
             crates_io_index: crates_index::SparseIndex::new_cargo_default()?,
             index_config: OnceCell::new(),
+            docs_rs_server: Url::parse("https://docs.rs").expect("valid url"),
             config,
         })
     }
@@ -51,15 +54,10 @@ impl Context {
     }
 }
 
-fn parse_seconds(value: &str) -> Result<Duration, num::ParseIntError> {
-    value.parse::<u64>().map(Duration::from_secs)
-}
-
 /// Global command-line options. Every option is optional so that an unset flag
 /// falls through to the config file, the environment, or the built-in default
 /// (in that order of precedence). The flag names line up 1:1 with the
 /// [`Config`] fields so clap's output can be merged straight into figment.
-#[serde_as]
 #[derive(Clone, Args, Serialize, Deserialize)]
 pub(crate) struct Config {
     /// Directory for cached rustdoc JSON and manifests.
@@ -77,24 +75,6 @@ pub(crate) struct Config {
         default_value_os_t = BaseDirs::new().expect("can't find base dirs").cache_dir().join(APP_NAME).join("_logs"),
     )]
     pub(crate) log_dir: PathBuf,
-
-    /// Base URL of the docs.rs server.
-    #[arg(
-        long,
-        value_name = "URL",
-        default_value_t = Url::parse("https://docs.rs").unwrap()
-    )]
-    pub(crate) docs_rs_server: Url,
-
-    /// How long (in seconds) to cache version resolution results.
-    #[arg(
-        long,
-        value_name = "SECONDS",
-        value_parser = parse_seconds,
-        default_value = "3600"
-    )]
-    #[serde_as(as = "DurationSeconds<u64>")]
-    pub(crate) resolver_cache_ttl: Duration,
 }
 
 impl fmt::Debug for Config {
@@ -102,8 +82,6 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("cache_dir", &self.cache_dir.display())
             .field("log_dir", &self.log_dir.display())
-            .field("docs_rs_server", &self.docs_rs_server.to_string())
-            .field("resolver_cache_ttl", &self.resolver_cache_ttl.as_secs())
             .finish()
     }
 }
