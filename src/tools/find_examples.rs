@@ -11,8 +11,13 @@ pub(crate) struct FindExamplesArgs {
     #[serde(flatten)]
     #[command(flatten)]
     pub(crate) release: ReleaseArgs,
-    /// When `true`, include the full source of each example file. Defaults
-    /// to `false` — returns just the file paths and names.
+    /// Return only the example with this name (as listed), including its
+    /// source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub(crate) name: Option<String>,
+    /// When `true`, include the source of every example's main file.
+    /// Defaults to `false`: names and paths only.
     #[serde(default)]
     #[arg(long)]
     pub(crate) include_content: bool,
@@ -29,6 +34,7 @@ struct FindExamplesResult {
     fields(
         krate = %args.release.krate,
         version = %args.release.version.as_ref(),
+        name = args.name.as_deref(),
         include_content = args.include_content,
     ),
 )]
@@ -40,6 +46,7 @@ pub(crate) async fn handle(
         context,
         &args.release.krate,
         args.release.version.as_ref(),
+        args.name.as_deref(),
         args.include_content,
     )
     .await?;

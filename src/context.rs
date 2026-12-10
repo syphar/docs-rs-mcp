@@ -74,9 +74,8 @@ impl Context {
         &self.config
     }
 
-    /// Where downloads and unpacked files are written before they're renamed
-    /// into place. Inside the cache dir, so the rename stays on one
-    /// filesystem.
+    /// Where downloads are written before they're renamed into place. Inside
+    /// the cache dir, so the rename stays on one filesystem.
     pub(crate) fn tmp_dir(&self) -> PathBuf {
         self.config.cache_dir.join(TMP_DIR)
     }

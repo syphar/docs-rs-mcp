@@ -161,8 +161,7 @@ download again. They never write log files.
 | Windows | `%LOCALAPPDATA%\docs-rs-mcp\` |
 
 - Rustdoc JSON and crate source zips live under the cache root. Source files
-  are read from the zip; only crate examples are unpacked, so their paths can
-  be read.
+  are read straight from the zip.
 - Downloads are written to `_tmp/` first and moved into place when complete.
   Files left there by a killed process are deleted after a day.
 - Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)

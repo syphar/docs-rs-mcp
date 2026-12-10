@@ -1,51 +1,36 @@
-use crate::{
-    client::get_source::{Source, fetch_source},
-    context::Context,
-    errors::Error,
-};
+use crate::{client::get_source::fetch_source, context::Context, errors::Error};
 use anyhow::{Context as _, Result};
 use serde::Serialize;
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
-use tokio::task::spawn_blocking;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Example {
     /// Cargo's idea of the example's name (what you'd pass to
     /// `cargo run --example <name>`).
     pub(crate) name: String,
-    /// Absolute path of the example file on disk, unpacked into the server's
-    /// cache. The AI can read this directly with its own file tool.
+    /// Path of the example's main file inside the crate, e.g.
+    /// `examples/demo.rs`.
     pub(crate) path: String,
     /// Features that must be enabled for this example to compile (from
     /// `required-features` in `Cargo.toml`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) required_features: Vec<String>,
-    /// File contents. Included only when the caller asked for them.
+    /// Source of the main file. Included only when the caller asked for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) content: Option<String>,
 }
 
 /// List examples for a crate: explicit `[[example]]` entries from
 /// `Cargo.toml` plus auto-discovered `examples/*.rs` files, respecting
-/// `autoexamples = false`. Empty when the crate ships no examples. Each
-/// example's directory is unpacked into the cache so its path can be read.
+/// `autoexamples = false`. Empty when the crate ships no examples. With
+/// `name`, only that example, with its content.
 pub(crate) async fn find_examples(
     context: &Context,
     krate: &str,
     version: &semver::Version,
+    name: Option<&str>,
     include_content: bool,
 ) -> Result<Vec<Example>, Error> {
-    let source = fetch_source(context, krate, version).await?;
-    // Discovery and unpacking do blocking file I/O.
-    spawn_blocking(move || examples_in(source, include_content))
-        .await
-        .map_err(anyhow::Error::from)?
-}
-
-fn examples_in(mut source: Source, include_content: bool) -> Result<Vec<Example>, Error> {
+    let mut source = fetch_source(context, krate, version).await?;
     let mut manifest = source.manifest()?;
     // Older crates were published without explicit `[[example]]` entries;
     // cargo finds those in `examples/`, and so does completing the manifest.
@@ -53,38 +38,34 @@ fn examples_in(mut source: Source, include_content: bool) -> Result<Vec<Example>
         .complete_from_abstract_filesystem(&source)
         .context("discovering crate targets")?;
 
-    let products: Vec<_> = manifest
-        .example
-        .into_iter()
-        .filter_map(|product| {
-            let path = PathBuf::from(product.path?.trim_start_matches("./"));
-            Some((product.name?, path, product.required_features))
-        })
-        .collect();
-    // The example's directory too, for multi-file examples and shared modules.
-    let unpack: BTreeSet<PathBuf> = products
-        .iter()
-        .flat_map(|(_, path, _)| [Some(path.as_path()), path.parent()])
-        .flatten()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .collect();
-    let root = source.unpack(&unpack)?.to_owned();
-
     let mut examples = Vec::new();
-    for (name, rel_path, required_features) in products {
-        let abs_path = root.join(&rel_path);
-        let content = if include_content {
-            Some(std::fs::read_to_string(&abs_path)?)
+    for product in manifest.example {
+        let (Some(example_name), Some(path)) = (product.name, product.path) else {
+            continue;
+        };
+        if name.is_some_and(|name| name != example_name) {
+            continue;
+        }
+        let path = path.trim_start_matches("./").to_string();
+        let content = if include_content || name.is_some() {
+            let bytes = source
+                .read(&path)?
+                .ok_or_else(|| Error::MissingSourceFile(path.clone()))?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
         } else {
             None
         };
         examples.push(Example {
-            name,
-            path: abs_path.to_string_lossy().into_owned(),
-            required_features,
+            name: example_name,
+            path,
+            required_features: product.required_features,
             content,
         });
+    }
+    if let Some(name) = name
+        && examples.is_empty()
+    {
+        return Err(Error::ResourceNotFound(format!("example `{name}`")));
     }
     examples.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(examples)
@@ -110,7 +91,7 @@ mod tests {
         // The published `axum` crate doesn't ship its examples (those live in
         // the workspace at axum/examples/). So we expect None.
         assert!(
-            find_examples(env.context(), "axum", &version, false)
+            find_examples(env.context(), "axum", &version, None, false)
                 .await?
                 .is_empty()
         );
@@ -129,20 +110,16 @@ mod tests {
             .with_body_from_file(&fixture)
             .create();
 
-        let examples = find_examples(env.context(), "itertools", &version, false).await?;
+        let examples = find_examples(env.context(), "itertools", &version, None, false).await?;
 
         assert_eq!(examples.len(), 1);
         let iris = &examples[0];
         assert_eq!(iris.name, "iris");
-        assert!(iris.path.ends_with("/examples/iris.rs"));
-        assert!(
-            Path::new(&iris.path).is_absolute(),
-            "path should be absolute so the AI can read it directly"
-        );
+        assert_eq!(iris.path, "examples/iris.rs");
         assert!(iris.content.is_none(), "content omitted by default");
 
         // With include_content=true, content is populated.
-        let with_content = find_examples(env.context(), "itertools", &version, true).await?;
+        let with_content = find_examples(env.context(), "itertools", &version, None, true).await?;
         assert!(with_content[0].content.is_some());
 
         Ok(())
@@ -164,7 +141,6 @@ mod tests {
             ("src/lib.rs", ""),
             ("examples/demo.rs", "mod util;\nfn main() {}"),
             ("examples/util.rs", "pub fn help() {}"),
-            ("examples/../../escape.rs", "outside"),
         ] {
             zip.start_file(name, options)?;
             zip.write_all(content.as_bytes())?;
@@ -178,26 +154,19 @@ mod tests {
             .with_body(body)
             .create();
 
-        let examples =
-            find_examples(env.context(), "old", &semver::Version::new(0, 1, 0), true).await?;
-
+        let version = semver::Version::new(0, 1, 0);
+        let examples = find_examples(env.context(), "old", &version, None, false).await?;
         let names: Vec<&str> = examples.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["demo", "util"]);
-        assert_eq!(
-            examples[0].content.as_deref(),
-            Some("mod util;\nfn main() {}")
-        );
-        assert!(Path::new(&examples[0].path).is_file());
-        let unpacked = Path::new(&examples[0].path)
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        assert!(
-            !unpacked.join("Cargo.toml").exists(),
-            "only examples are unpacked"
-        );
-        assert!(!unpacked.parent().unwrap().join("escape.rs").exists());
+
+        // A name picks one example and includes its content.
+        let demo = find_examples(env.context(), "old", &version, Some("demo"), false).await?;
+        assert_eq!(demo.len(), 1);
+        assert_eq!(demo[0].path, "examples/demo.rs");
+        assert_eq!(demo[0].content.as_deref(), Some("mod util;\nfn main() {}"));
+
+        let missing = find_examples(env.context(), "old", &version, Some("nope"), false).await;
+        assert!(matches!(missing, Err(Error::ResourceNotFound(_))));
         Ok(())
     }
 }

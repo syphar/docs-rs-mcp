@@ -50,9 +50,6 @@ async fn fetch_zip(
 /// relative to the package root, like `Cargo.toml` or `examples/demo.rs`.
 pub(crate) struct Source {
     archive: ZipArchive<BufReader<File>>,
-    /// Where [`Source::unpack`] writes files.
-    unpack_dir: PathBuf,
-    tmp_dir: PathBuf,
 }
 
 #[instrument(skip(context))]
@@ -67,11 +64,7 @@ pub(crate) async fn fetch_source(
     let archive = spawn_blocking(move || ZipArchive::new(BufReader::new(File::open(path)?)))
         .await
         .map_err(anyhow::Error::from)??;
-    Ok(Source {
-        archive,
-        unpack_dir: zip.with_file_name("source"),
-        tmp_dir: context.tmp_dir(),
-    })
+    Ok(Source { archive })
 }
 
 impl Source {
@@ -107,34 +100,6 @@ impl Source {
             .read(CARGO_TOML)?
             .ok_or_else(|| Error::MissingSourceFile(CARGO_TOML.into()))?;
         Ok(cargo_manifest::Manifest::from_slice(&bytes).context("parsing Cargo.toml")?)
-    }
-
-    /// Write the files at or under `paths` to disk, for callers that hand out
-    /// file paths. Files already there are kept. Returns the directory the
-    /// paths are relative to.
-    pub(crate) fn unpack(&mut self, paths: &BTreeSet<PathBuf>) -> Result<&Path, Error> {
-        for index in 0..self.archive.len() {
-            let mut file = self.archive.by_index(index)?;
-            // `enclosed_name` rejects `..` and absolute paths.
-            let Some(name) = file.enclosed_name() else {
-                continue;
-            };
-            if !file.is_file() || !paths.iter().any(|p| name.starts_with(p)) {
-                continue;
-            }
-            let target = self.unpack_dir.join(&name);
-            if target.exists() {
-                continue;
-            }
-            let parent = target.parent().expect("joined onto unpack_dir");
-            std::fs::create_dir_all(parent)?;
-            // Write to a temp file and rename it into place, so concurrent
-            // callers never read a half-written file.
-            let mut tmp = tempfile::NamedTempFile::new_in(&self.tmp_dir)?;
-            io::copy(&mut file, &mut tmp)?;
-            tmp.persist(&target).map_err(|e| e.error)?;
-        }
-        Ok(&self.unpack_dir)
     }
 }
 
