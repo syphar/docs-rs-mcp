@@ -41,7 +41,7 @@ async fn fetch_zip(
         .context("can't build download url")?;
 
     debug!(%url, target_path=%target_path.display(), "downloading crate source");
-    download(url, &target_path, None).await?;
+    download(url, &target_path, &context.tmp_dir(), None).await?;
 
     Ok(target_path)
 }
@@ -52,6 +52,7 @@ pub(crate) struct Source {
     archive: ZipArchive<BufReader<File>>,
     /// Where [`Source::unpack`] writes files.
     unpack_dir: PathBuf,
+    tmp_dir: PathBuf,
 }
 
 #[instrument(skip(context))]
@@ -69,6 +70,7 @@ pub(crate) async fn fetch_source(
     Ok(Source {
         archive,
         unpack_dir: zip.with_file_name("source"),
+        tmp_dir: context.tmp_dir(),
     })
 }
 
@@ -113,9 +115,9 @@ impl Source {
             }
             let parent = target.parent().expect("joined onto unpack_dir");
             std::fs::create_dir_all(parent)?;
-            // Write next to the target and rename into place, so concurrent
+            // Write to a temp file and rename it into place, so concurrent
             // callers never read a half-written file.
-            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.tmp_dir)?;
             io::copy(&mut file, &mut tmp)?;
             tmp.persist(&target).map_err(|e| e.error)?;
         }

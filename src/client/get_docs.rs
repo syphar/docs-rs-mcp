@@ -149,11 +149,11 @@ async fn fetch_rustdoc_json(
     // `rustdoc_types` was made for, and fall back to the newest it has.
     let pinned = url(Some(rustdoc_types::FORMAT_VERSION))?;
     debug!(url=%pinned, target_path=%target_path.display(), ?etag, "downloading rustdoc json");
-    let result = match download(pinned, &target_path, etag.as_deref()).await {
+    let result = match download(pinned, &target_path, &context.tmp_dir(), etag.as_deref()).await {
         Err(Error::VersionNotFound(_)) => {
             let url = url(None)?;
             debug!(%url, "pinned format not found, downloading newest format");
-            download(url, &target_path, etag.as_deref()).await
+            download(url, &target_path, &context.tmp_dir(), etag.as_deref()).await
         }
         result => result,
     };

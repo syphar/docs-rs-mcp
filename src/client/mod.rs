@@ -66,9 +66,15 @@ pub(crate) enum Download {
     },
 }
 
-/// Download `url` to `target_path`. With `etag`, sends `If-None-Match` and
-/// leaves `target_path` untouched when the server answers `304`.
-async fn download(url: Url, target_path: &Path, etag: Option<&str>) -> Result<Download, Error> {
+/// Download `url` to `target_path`, through a temp file in `tmp_dir`. With
+/// `etag`, sends `If-None-Match` and leaves `target_path` untouched when the
+/// server answers `304`.
+async fn download(
+    url: Url,
+    target_path: &Path,
+    tmp_dir: &Path,
+    etag: Option<&str>,
+) -> Result<Download, Error> {
     let mut request = CLIENT.get(url.clone());
     if let Some(etag) = etag {
         request = request.header(header::IF_NONE_MATCH, etag);
@@ -90,12 +96,9 @@ async fn download(url: Url, target_path: &Path, etag: Option<&str>) -> Result<Do
     let stream = response.bytes_stream().map_err(io::Error::other);
 
     let mut reader = StreamReader::new(stream);
-    // Write next to the target and rename into place, so concurrent callers
+    // Write to a temp file and rename it into place, so concurrent callers
     // never see a half-written file and an aborted download leaves nothing.
-    let parent = target_path
-        .parent()
-        .expect("cache files live in a directory");
-    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let tmp = tempfile::NamedTempFile::new_in(tmp_dir)?;
     let mut file = File::from_std(tmp.reopen()?);
 
     tokio::io::copy(&mut reader, &mut file).await?;

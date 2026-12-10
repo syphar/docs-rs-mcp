@@ -32,6 +32,9 @@ type ResolverKey = (String, semver::VersionReq);
 const RUSTDOC_CACHE_MAX_ITEMS: u64 = 400_000;
 /// Unused parsed docs are dropped after this long.
 const RUSTDOC_CACHE_IDLE: Duration = Duration::from_secs(30 * 60);
+/// Temp files this old were left behind by a killed process; nothing still
+/// writes to them.
+const STALE_TMP_FILE: Duration = Duration::from_secs(24 * 3600);
 
 pub(crate) struct Context {
     config: Config,
@@ -48,6 +51,9 @@ pub(crate) struct Context {
 impl Context {
     pub(crate) async fn new(config: Config) -> Result<Self> {
         fs::create_dir_all(&config.cache_dir).await?;
+        let tmp_dir = config.cache_dir.join(TMP_DIR);
+        fs::create_dir_all(&tmp_dir).await?;
+        remove_stale_tmp_files(&tmp_dir).await;
 
         Ok(Self {
             resolver_cache: Cache::builder().time_to_live(RESOLVER_CACHE_TTL).build(),
@@ -66,6 +72,36 @@ impl Context {
     }
     pub(crate) fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Where downloads and unpacked files are written before they're renamed
+    /// into place. Inside the cache dir, so the rename stays on one
+    /// filesystem.
+    pub(crate) fn tmp_dir(&self) -> PathBuf {
+        self.config.cache_dir.join(TMP_DIR)
+    }
+}
+
+const TMP_DIR: &str = "_tmp";
+
+/// Temp files are deleted when a write fails or is cancelled, but not when the
+/// process is killed (SIGKILL, Ctrl-C in the CLI). Best effort: another
+/// process may be cleaning up at the same time.
+async fn remove_stale_tmp_files(tmp_dir: &Path) {
+    let Ok(mut entries) = fs::read_dir(tmp_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let stale = entry
+            .metadata()
+            .await
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_TMP_FILE);
+        if stale {
+            let _ = fs::remove_file(entry.path()).await;
+        }
     }
 }
 
@@ -97,5 +133,34 @@ impl fmt::Debug for Config {
             .field("cache_dir", &self.cache_dir.display())
             .field("log_dir", &self.log_dir.as_deref().map(Path::display))
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    #[tokio::test]
+    async fn removes_only_stale_tmp_files() -> Result<()> {
+        let cache_dir = tempfile::TempDir::new()?;
+        let tmp_dir = cache_dir.path().join(TMP_DIR);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let stale = tmp_dir.join(".tmpstale");
+        std::fs::File::create(&stale)?
+            .set_modified(SystemTime::now() - STALE_TMP_FILE - Duration::from_secs(60))?;
+        let fresh = tmp_dir.join(".tmpfresh");
+        std::fs::File::create(&fresh)?;
+
+        let config = Config {
+            cache_dir: cache_dir.path().to_path_buf(),
+            log_dir: None,
+        };
+        let context = Context::new(config).await?;
+
+        assert_eq!(context.tmp_dir(), tmp_dir);
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        Ok(())
     }
 }
