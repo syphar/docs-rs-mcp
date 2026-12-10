@@ -167,27 +167,7 @@ fn external_globs_in(
 ) -> Vec<UnexpandedExternalGlob> {
     module_items
         .iter()
-        .filter_map(|child_id| {
-            let item = docs.index.get(child_id)?;
-            let ItemEnum::Use(u) = &item.inner else {
-                return None;
-            };
-            if !u.is_glob {
-                return None;
-            }
-            let target_id = u.id?;
-            if docs.index.contains_key(&target_id) {
-                return None;
-            }
-            let summary = docs.paths.get(&target_id)?;
-            let ext = docs.external_crates.get(&summary.crate_id)?;
-            let (source_crate, source_version) = external_source(ext);
-            Some(UnexpandedExternalGlob {
-                prefix: prefix.to_string(),
-                source_crate,
-                source_version,
-            })
-        })
+        .filter_map(|id| UnexpandedExternalGlob::of(docs, docs.index.get(id)?, prefix))
         .collect()
 }
 
@@ -301,6 +281,19 @@ mod tests {
             list_module(&docs, Some(&["axum", "Router"])),
             Err(Error::NotAModule(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_external_glob_reexports_of_the_module() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        let listing = list_module(&docs, Some(&["axum", "extract", "rejection"]))?;
+
+        let globs = &listing.unexpanded_external_globs;
+        assert_eq!(globs.len(), 1);
+        assert_eq!(globs[0].prefix, "axum::extract::rejection");
+        assert_eq!(globs[0].source_crate, "axum-core");
         Ok(())
     }
 }

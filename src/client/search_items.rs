@@ -216,24 +216,7 @@ fn collect_reexports(
     kind_filter: Option<ItemKind>,
     out: &mut Vec<Match>,
 ) {
-    // Canonical path for every in-crate module, used as the prefix for paths
-    // we synthesize for re-exports.
-    let module_paths: HashMap<Id, String> = docs
-        .index
-        .iter()
-        .filter(|(_, item)| matches!(item.inner, ItemEnum::Module(_)))
-        .filter_map(|(id, _)| Some((*id, path_of(docs, id)?)))
-        .collect();
-
-    // Parent module for each child Id, so we can find the path a `Use` sits in.
-    let mut parent_of: HashMap<Id, Id> = HashMap::new();
-    for item in docs.index.values() {
-        if let ItemEnum::Module(m) = &item.inner {
-            for child in &m.items {
-                parent_of.insert(*child, item.id);
-            }
-        }
-    }
+    let parents = parent_module_paths(docs);
 
     let use_ids: Vec<Id> = docs
         .index
@@ -243,11 +226,7 @@ fn collect_reexports(
         .collect();
 
     for use_id in use_ids {
-        let parent_path = parent_of
-            .get(&use_id)
-            .and_then(|p| module_paths.get(p))
-            .cloned()
-            .unwrap_or_default();
+        let parent_path = parents.get(&use_id).cloned().unwrap_or_default();
         // Per-top-level visited set: cycle protection without preventing a
         // given Use from being emitted under multiple distinct paths.
         let mut visited = HashSet::new();
@@ -433,57 +412,45 @@ pub(crate) struct UnexpandedExternalGlob {
     pub(crate) source_version: Option<String>,
 }
 
+impl UnexpandedExternalGlob {
+    /// `Some` when `item` is a glob re-export from another crate. In-crate
+    /// globs are expanded by `search` instead.
+    pub(crate) fn of(
+        docs: &rustdoc_types::Crate,
+        item: &rustdoc_types::Item,
+        prefix: &str,
+    ) -> Option<Self> {
+        let ItemEnum::Use(u) = &item.inner else {
+            return None;
+        };
+        let target_id = u.id?;
+        if !u.is_glob || docs.index.contains_key(&target_id) {
+            return None;
+        }
+        let summary = docs.paths.get(&target_id)?;
+        let (source_crate, source_version) =
+            external_source(docs.external_crates.get(&summary.crate_id)?);
+        Some(Self {
+            prefix: prefix.to_string(),
+            source_crate,
+            source_version,
+        })
+    }
+}
+
 /// Glob re-exports of external crates that this server doesn't expand
 /// in-place. One entry per glob occurrence (a single source crate may
 /// appear multiple times under different prefixes).
 pub(crate) fn unexpanded_external_globs(
     docs: &rustdoc_types::Crate,
 ) -> Vec<UnexpandedExternalGlob> {
-    let module_paths: HashMap<Id, String> = docs
-        .index
-        .iter()
-        .filter(|(_, item)| matches!(item.inner, ItemEnum::Module(_)))
-        .filter_map(|(id, _)| Some((*id, path_of(docs, id)?)))
-        .collect();
-
-    let mut parent_of: HashMap<Id, Id> = HashMap::new();
-    for item in docs.index.values() {
-        if let ItemEnum::Module(m) = &item.inner {
-            for child in &m.items {
-                parent_of.insert(*child, item.id);
-            }
-        }
-    }
-
+    let parents = parent_module_paths(docs);
     let mut result: Vec<UnexpandedExternalGlob> = docs
         .index
         .iter()
-        .filter_map(|(use_id, item)| {
-            let ItemEnum::Use(u) = &item.inner else {
-                return None;
-            };
-            if !u.is_glob {
-                return None;
-            }
-            let target_id = u.id?;
-            // Only the unresolved (external) ones — in-index globs are expanded
-            // by `search` directly.
-            if docs.index.contains_key(&target_id) {
-                return None;
-            }
-            let summary = docs.paths.get(&target_id)?;
-            let ext = docs.external_crates.get(&summary.crate_id)?;
-            let prefix = parent_of
-                .get(use_id)
-                .and_then(|p| module_paths.get(p))
-                .cloned()
-                .unwrap_or_default();
-            let (source_crate, source_version) = external_source(ext);
-            Some(UnexpandedExternalGlob {
-                prefix,
-                source_crate,
-                source_version,
-            })
+        .filter_map(|(id, item)| {
+            let prefix = parents.get(id).map(String::as_str).unwrap_or_default();
+            UnexpandedExternalGlob::of(docs, item, prefix)
         })
         .collect();
     result.sort_by(|a, b| {
@@ -492,6 +459,18 @@ pub(crate) fn unexpanded_external_globs(
             .then_with(|| a.source_crate.cmp(&b.source_crate))
     });
     result
+}
+
+/// Canonical path of the module each item sits in, keyed by the item's id.
+fn parent_module_paths(docs: &rustdoc_types::Crate) -> HashMap<Id, String> {
+    docs.index
+        .values()
+        .filter_map(|item| match &item.inner {
+            ItemEnum::Module(m) => Some((m, path_of(docs, &item.id)?)),
+            _ => None,
+        })
+        .flat_map(|(m, path)| m.items.iter().map(move |child| (*child, path.clone())))
+        .collect()
 }
 
 fn join_path(prefix: &str, name: &str) -> String {
@@ -666,6 +645,19 @@ mod tests {
             ]
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_external_glob_reexports() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        let globs = unexpanded_external_globs(&docs);
+
+        assert_eq!(globs.len(), 1);
+        assert_eq!(globs[0].prefix, "axum::extract::rejection");
+        assert_eq!(globs[0].source_crate, "axum-core");
+        assert_eq!(globs[0].source_version.as_deref(), Some("0.5.6"));
         Ok(())
     }
 
