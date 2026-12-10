@@ -1,6 +1,6 @@
 use crate::{
     client::{
-        items::{path_of, resolve_through_uses},
+        items::{path_of, resolve_through_uses, type_impls},
         render,
     },
     types::rustdoc_types::ItemKind,
@@ -155,18 +155,16 @@ fn find_member<'a>(
             .filter(|item| item.name.as_deref() == Some(name))
             .map(|item| (*id, item))
     };
-    let (variants, impl_ids): (&[Id], &[Id]) = match &parent.inner {
+    match &parent.inner {
         ItemEnum::Trait(t) => return t.items.iter().find_map(named),
-        ItemEnum::Enum(e) => (&e.variants, &e.impls),
-        ItemEnum::Struct(s) => (&[], &s.impls),
-        ItemEnum::Union(u) => (&[], &u.impls),
-        ItemEnum::Primitive(p) => (&[], &p.impls),
-        _ => return None,
-    };
-    if let Some(found) = variants.iter().find_map(named) {
-        return Some(found);
+        ItemEnum::Enum(e) => {
+            if let Some(found) = e.variants.iter().find_map(named) {
+                return Some(found);
+            }
+        }
+        _ => {}
     }
-    let impls: Vec<&Impl> = impl_ids
+    let impls: Vec<&Impl> = type_impls(parent)?
         .iter()
         .filter_map(|id| match &docs.index.get(id)?.inner {
             ItemEnum::Impl(imp) if imp.blanket_impl.is_none() => Some(imp),

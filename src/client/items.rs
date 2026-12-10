@@ -50,3 +50,15 @@ pub(crate) fn path_of(docs: &rustdoc_types::Crate, id: &Id) -> Option<String> {
 pub(crate) fn full_path(docs: &rustdoc_types::Crate, path: &rustdoc_types::Path) -> String {
     path_of(docs, &path.id).unwrap_or_else(|| path.path.clone())
 }
+
+/// Ids of the impls rustdoc records on a struct, enum, union or primitive;
+/// `None` for other items.
+pub(crate) fn type_impls(item: &rustdoc_types::Item) -> Option<&[Id]> {
+    match &item.inner {
+        ItemEnum::Struct(s) => Some(&s.impls),
+        ItemEnum::Enum(e) => Some(&e.impls),
+        ItemEnum::Union(u) => Some(&u.impls),
+        ItemEnum::Primitive(p) => Some(&p.impls),
+        _ => None,
+    }
+}

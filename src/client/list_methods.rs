@@ -1,7 +1,7 @@
 use crate::{
     client::{
         get_item::resolve_item,
-        items::{full_path, summary_of},
+        items::{full_path, summary_of, type_impls},
         render,
     },
     types::rustdoc_types::ItemKind,
@@ -28,7 +28,8 @@ pub(crate) struct Method {
 }
 
 /// List inherent + trait-impl methods on the type at `type_path`. Returns
-/// `None` if no item resolves at that path.
+/// `None` if no struct, enum, union or primitive resolves at that path.
+/// Methods of primitives aren't found: their impls aren't `ResolvedPath`s.
 ///
 /// Limitations:
 ///   - Blanket impls (`impl<T: Trait> Foo for T`) are skipped — their `for_`
@@ -37,11 +38,11 @@ pub(crate) struct Method {
 ///     here; call `get_item` on the trait to see them.
 ///   - Only function-shaped items are returned (no associated consts/types).
 pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> Option<Vec<Method>> {
-    let (type_id, _) = resolve_item(docs, type_path)?;
+    let (type_id, item) = resolve_item(docs, type_path)?;
 
     let mut methods: Vec<Method> = Vec::new();
-    for item in docs.index.values() {
-        let ItemEnum::Impl(imp) = &item.inner else {
+    for impl_id in type_impls(item)? {
+        let Some(ItemEnum::Impl(imp)) = docs.index.get(impl_id).map(|i| &i.inner) else {
             continue;
         };
         // rustdoc copies blanket impls (`impl<T> Into<U> for T`) onto every
@@ -49,6 +50,8 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
         if imp.blanket_impl.is_some() {
             continue;
         }
+        // rustdoc also lists impls that only mention the type, like
+        // `impl From<Type> for Vec<u8>`.
         match &imp.for_ {
             Type::ResolvedPath(p) if p.id == type_id => {}
             _ => continue,

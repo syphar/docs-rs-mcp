@@ -1,5 +1,9 @@
-use crate::client::{get_item::resolve_item, items::full_path, render};
-use rustdoc_types::{Id, ItemEnum};
+use crate::client::{
+    get_item::resolve_item,
+    items::{full_path, type_impls},
+    render,
+};
+use rustdoc_types::ItemEnum;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -46,16 +50,6 @@ pub(crate) fn list_impls(docs: &rustdoc_types::Crate, type_path: &[&str]) -> Opt
             .then_with(|| a.is_blanket.cmp(&b.is_blanket))
     });
     Some(out)
-}
-
-fn type_impls(item: &rustdoc_types::Item) -> Option<&[Id]> {
-    match &item.inner {
-        ItemEnum::Struct(s) => Some(&s.impls),
-        ItemEnum::Enum(e) => Some(&e.impls),
-        ItemEnum::Union(u) => Some(&u.impls),
-        ItemEnum::Primitive(p) => Some(&p.impls),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
