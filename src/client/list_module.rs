@@ -1,7 +1,7 @@
 use crate::{
     client::{
         get_item::resolve_item,
-        items::resolve_through_uses,
+        items::{resolve_through_uses, summary_of},
         search_items::{Reexport, UnexpandedExternalGlob, external_source, reexport_info},
     },
     errors::Error,
@@ -161,23 +161,6 @@ fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) ->
             reexport: None,
         }),
     }
-}
-
-fn summary_of(item: &rustdoc_types::Item) -> Option<String> {
-    let docs = item.docs.as_deref()?.trim();
-    if docs.is_empty() {
-        return None;
-    }
-    // Take up to (but not including) the first blank line — rustdoc's idea
-    // of an item's "summary".
-    let summary: String = docs
-        .lines()
-        .take_while(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string();
-    (!summary.is_empty()).then_some(summary)
 }
 
 fn external_globs_in(

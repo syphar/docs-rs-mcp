@@ -1,5 +1,5 @@
 use crate::{
-    client::{get_item::resolve_item, render},
+    client::{get_item::resolve_item, items::summary_of, render},
     types::rustdoc_types::ItemKind,
 };
 use rustdoc_types::{ItemEnum, Type};
@@ -82,21 +82,6 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
             .then_with(|| a.via_trait.cmp(&b.via_trait))
     });
     Some(methods)
-}
-
-fn summary_of(item: &rustdoc_types::Item) -> Option<String> {
-    let d = item.docs.as_deref()?.trim();
-    if d.is_empty() {
-        return None;
-    }
-    let s: String = d
-        .lines()
-        .take_while(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string();
-    (!s.is_empty()).then_some(s)
 }
 
 #[cfg(test)]
