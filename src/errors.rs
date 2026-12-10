@@ -1,10 +1,10 @@
 use crate::client::get_docs::SUPPORTED_FORMAT_VERSIONS;
-use anyhow::anyhow;
 use reqwest::Url;
 use rmcp::ErrorData;
 use std::{io, sync::Arc};
 
-#[derive(Debug, thiserror::Error)]
+/// Cloneable, so errors from the moka caches (`Arc<Error>`) keep their variant.
+#[derive(Clone, Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("crate or version not found on {0}")]
     VersionNotFound(Url),
@@ -44,13 +44,13 @@ pub(crate) enum Error {
     },
 
     #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(Arc<reqwest::Error>),
 
     #[error("i/o error: {0}")]
-    Io(#[from] io::Error),
+    Io(Arc<io::Error>),
 
     #[error("other error: {0}")]
-    Other(anyhow::Error),
+    Other(Arc<anyhow::Error>),
 }
 
 impl Error {
@@ -79,19 +79,10 @@ impl Error {
 impl From<Error> for ErrorData {
     fn from(value: Error) -> Self {
         match value {
-            Error::VersionNotFound(_) => ErrorData::resource_not_found(value.to_string(), None),
-            Error::MissingSourceFile(_) => ErrorData::resource_not_found(value.to_string(), None),
-            Error::MissingMetadata(_) => ErrorData::resource_not_found(value.to_string(), None),
-            Error::ResourceNotFound(_) => ErrorData::resource_not_found(value.to_string(), None),
-            Error::ItemNotFound(_) | Error::NotAModule(_) | Error::ExternalModule { .. } => {
-                ErrorData::resource_not_found(value.to_string(), None)
+            Error::Http(_) | Error::Io(_) | Error::Other(_) => {
+                ErrorData::internal_error(value.to_string(), None)
             }
-            Error::UnsupportedRustdocJsonVersion { .. } => {
-                ErrorData::resource_not_found(value.to_string(), None)
-            }
-            Error::Io(error) => ErrorData::internal_error(error.to_string(), None),
-            Error::Http(error) => ErrorData::internal_error(error.to_string(), None),
-            Error::Other(error) => ErrorData::internal_error(error.to_string(), None),
+            _ => ErrorData::resource_not_found(value.to_string(), None),
         }
     }
 }
@@ -99,34 +90,19 @@ impl From<Error> for ErrorData {
 // for moka cache api
 impl From<Arc<Error>> for Error {
     fn from(value: Arc<Error>) -> Self {
-        match &*value {
-            Error::VersionNotFound(url) => Self::VersionNotFound(url.clone()),
-            Error::MissingSourceFile(filename) => Self::MissingSourceFile(filename.clone()),
-            Error::MissingMetadata(metadata) => Self::MissingMetadata(metadata.clone()),
-            Error::ResourceNotFound(name) => Self::ResourceNotFound(name.clone()),
-            Error::ItemNotFound(path) => Self::ItemNotFound(path.clone()),
-            Error::NotAModule(path) => Self::NotAModule(path.clone()),
-            Error::ExternalModule {
-                path,
-                source_path,
-                source_crate,
-                source_version,
-            } => Self::ExternalModule {
-                path: path.clone(),
-                source_path: source_path.clone(),
-                source_crate: source_crate.clone(),
-                source_version: source_version.clone(),
-            },
-            Error::UnsupportedRustdocJsonVersion {
-                krate,
-                version,
-                format_version,
-            } => Self::unsupported_format(krate, version, *format_version),
-            // FIXME: how to keep the original error variant?
-            Error::Http(error) => Self::Other(anyhow!(error.to_string())),
-            Error::Io(error) => Self::Other(anyhow!(error.to_string())),
-            Error::Other(error) => Self::Other(anyhow!(error.to_string())),
-        }
+        Arc::unwrap_or_clone(value)
+    }
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(err: reqwest::Error) -> Self {
+        Self::Http(Arc::new(err))
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(err: io::Error) -> Self {
+        Self::Io(Arc::new(err))
     }
 }
 
@@ -134,7 +110,7 @@ impl From<anyhow::Error> for Error {
     fn from(err: anyhow::Error) -> Self {
         match err.downcast::<Error>() {
             Ok(our_err) => our_err,
-            Err(err) => Self::Other(err),
+            Err(err) => Self::Other(Arc::new(err)),
         }
     }
 }
