@@ -51,8 +51,9 @@ strings.
 - **Semver that matches user intuition.** `"1.2.3"` means exactly that
   version (matching docs.rs URL semantics), not Cargo's caret default.
   `"latest"` / `"newest"` are accepted as aliases for `*`.
-- **All fetches are cached.** rustdoc JSON, crate sources, and version
-  resolutions live under the user's cache dir; subsequent calls are local.
+- **All fetches are cached.** rustdoc JSON and crate sources live under the
+  user's cache dir, so subsequent calls are local. Version resolutions are
+  kept in memory for an hour.
 
 ## Known limitations
 
@@ -166,10 +167,23 @@ download again; only `_logs/` is skipped.
   once a week, since docs.rs rebuilds docs of existing releases.
 - Logs land in `_logs/` as daily-rolled JSON files, one per process
   (`docs-rs-mcp.<pid>.<date>.log`).
-- Each log starts with an "instance started" event recording the PID,
-  cwd, project name (if launched from a Cargo project), host target,
-  and MCP server version — so a downstream analysis can correlate tool
-  usage to context.
+- Each log starts with an "instance started" event recording the cwd, the
+  server version, the config file path and the config in use.
+
+## Config file
+
+An optional TOML file moves the cache or the logs. Both keys are optional:
+
+```toml
+cache_dir = "/path/to/cache"   # default: the cache location above
+log_dir = "/path/to/logs"      # default: _logs/ in the default cache location
+```
+
+| Platform | Config file |
+|---|---|
+| macOS | `~/Library/Application Support/docs-rs-mcp/config.toml` |
+| Linux | `~/.config/docs-rs-mcp/config.toml` |
+| Windows | `%APPDATA%\docs-rs-mcp\config.toml` |
 
 ## Tips for AI consumers
 
