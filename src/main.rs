@@ -1,6 +1,7 @@
 use std::{
     env,
     io::{self, IsTerminal as _},
+    path::Path,
     process,
     time::Instant,
 };
@@ -19,7 +20,7 @@ use figment::{
 };
 use rmcp::{ServiceExt, transport::stdio};
 use tokio::fs;
-use tracing::{error, info, level_filters::LevelFilter};
+use tracing::{Instrument as _, error, info, info_span, level_filters::LevelFilter};
 use tracing_appender::rolling;
 use tracing_subscriber::{EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -41,17 +42,12 @@ const ENV_NAME: &str = "DOCS_RS_MCP_LOG";
 ///   - stderr (compact, WARN+ by default) — for visibility during dev.
 ///     **Never** stdout: the MCP server speaks JSON-RPC over stdio, so any
 ///     stray byte to stdout corrupts the wire protocol.
-///   - only with `log_dir` configured: daily-rolled files there, JSON, INFO+
-///     by default — persistent record for later inspection. The PID is part
-///     of the filename so concurrent instances don't share a file.
+///   - only with `log_dir` configured: one JSON file per day there, INFO+ by
+///     default, shared by all server and CLI processes (each line is one
+///     append). The `main` span tells processes apart.
 ///
 /// Both honour `DOCS_RS_MCP_LOG` (an `EnvFilter`) if set.
-///
-/// CLI calls share one file per day instead, since a per-PID name would
-/// leave one file per call.
-fn init_tracing(config: &Config, cli: bool) -> Result<()> {
-    let pid = process::id();
-
+fn init_tracing(config: &Config) -> Result<()> {
     let stderr_layer = fmt::layer()
         .compact()
         .with_writer(std::io::stderr)
@@ -66,12 +62,9 @@ fn init_tracing(config: &Config, cli: bool) -> Result<()> {
         std::fs::create_dir_all(log_dir)?;
         let file_appender = rolling::Builder::new()
             .rotation(rolling::Rotation::DAILY)
-            .filename_prefix(if cli {
-                format!("{APP_NAME}.cli")
-            } else {
-                format!("{APP_NAME}.{pid}")
-            })
+            .filename_prefix(APP_NAME)
             .filename_suffix("log")
+            .max_log_files(30)
             .build(log_dir)?;
 
         Some(
@@ -118,8 +111,15 @@ async fn main() -> Result<()> {
         .merge(Toml::file(&config_file))
         .extract()?;
 
-    init_tracing(&config, cli.command.is_some())?;
+    init_tracing(&config)?;
 
+    let mode = if cli.command.is_some() { "cli" } else { "mcp" };
+    run(cli.command, config, &config_file)
+        .instrument(info_span!("main", pid = process::id(), mode))
+        .await
+}
+
+async fn run(command: Option<Command>, config: Config, config_file: &Path) -> Result<()> {
     info!(
         cwd = env::current_dir()
             .map(|cwd| cwd.display().to_string())
@@ -132,7 +132,7 @@ async fn main() -> Result<()> {
 
     let context = Context::new(config).await?;
 
-    if let Some(command) = cli.command {
+    if let Some(command) = command {
         let started = Instant::now();
         let mut argv = env::args().skip(1);
         let tool = argv.next().unwrap_or_default().replace('-', "_");

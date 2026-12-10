@@ -35,8 +35,6 @@ const RUSTDOC_CACHE_IDLE: Duration = Duration::from_secs(30 * 60);
 /// Temp files this old were left behind by a killed process; nothing still
 /// writes to them.
 const STALE_TMP_FILE: Duration = Duration::from_secs(24 * 3600);
-/// Log files are kept this long.
-const LOG_RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
 
 pub(crate) struct Context {
     config: Config,
@@ -55,10 +53,7 @@ impl Context {
         fs::create_dir_all(&config.cache_dir).await?;
         let tmp_dir = config.cache_dir.join(TMP_DIR);
         fs::create_dir_all(&tmp_dir).await?;
-        remove_old_files(&tmp_dir, STALE_TMP_FILE).await;
-        if let Some(log_dir) = &config.log_dir {
-            remove_old_files(log_dir, LOG_RETENTION).await;
-        }
+        remove_stale_tmp_files(&tmp_dir).await;
 
         Ok(Self {
             resolver_cache: Cache::builder().time_to_live(RESOLVER_CACHE_TTL).build(),
@@ -88,11 +83,11 @@ impl Context {
 
 const TMP_DIR: &str = "_tmp";
 
-/// Delete files in `dir` not modified for `max_age`: temp files left by a
-/// killed process (SIGKILL, Ctrl-C in the CLI), and old logs. Best effort:
-/// another process may be cleaning up at the same time.
-async fn remove_old_files(dir: &Path, max_age: Duration) {
-    let Ok(mut entries) = fs::read_dir(dir).await else {
+/// Temp files are deleted when a write fails or is cancelled, but not when the
+/// process is killed (SIGKILL, Ctrl-C in the CLI). Best effort: another
+/// process may be cleaning up at the same time.
+async fn remove_stale_tmp_files(tmp_dir: &Path) {
+    let Ok(mut entries) = fs::read_dir(tmp_dir).await else {
         return;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
@@ -102,7 +97,7 @@ async fn remove_old_files(dir: &Path, max_age: Duration) {
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > max_age);
+            .is_some_and(|age| age > STALE_TMP_FILE);
         if stale {
             let _ = fs::remove_file(entry.path()).await;
         }
@@ -146,32 +141,25 @@ mod tests {
     use std::time::SystemTime;
 
     #[tokio::test]
-    async fn removes_only_stale_tmp_and_log_files() -> Result<()> {
+    async fn removes_only_stale_tmp_files() -> Result<()> {
         let cache_dir = tempfile::TempDir::new()?;
         let tmp_dir = cache_dir.path().join(TMP_DIR);
         std::fs::create_dir_all(&tmp_dir)?;
-        let log_dir = tempfile::TempDir::new()?;
-        let old_file = |path: PathBuf, age: Duration| -> Result<PathBuf> {
-            std::fs::File::create(&path)?
-                .set_modified(SystemTime::now() - age - Duration::from_secs(60))?;
-            Ok(path)
-        };
-        let stale = old_file(tmp_dir.join(".tmpstale"), STALE_TMP_FILE)?;
-        let fresh = old_file(tmp_dir.join(".tmpfresh"), Duration::ZERO)?;
-        let old_log = old_file(log_dir.path().join("old.log"), LOG_RETENTION)?;
-        let recent_log = old_file(log_dir.path().join("recent.log"), STALE_TMP_FILE)?;
+        let stale = tmp_dir.join(".tmpstale");
+        std::fs::File::create(&stale)?
+            .set_modified(SystemTime::now() - STALE_TMP_FILE - Duration::from_secs(60))?;
+        let fresh = tmp_dir.join(".tmpfresh");
+        std::fs::File::create(&fresh)?;
 
         let config = Config {
             cache_dir: cache_dir.path().to_path_buf(),
-            log_dir: Some(log_dir.path().to_path_buf()),
+            log_dir: None,
         };
         let context = Context::new(config).await?;
 
         assert_eq!(context.tmp_dir(), tmp_dir);
         assert!(!stale.exists());
         assert!(fresh.exists());
-        assert!(!old_log.exists());
-        assert!(recent_log.exists());
         Ok(())
     }
 }

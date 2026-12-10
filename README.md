@@ -166,10 +166,10 @@ download again.
   Files left there by a killed process are deleted after a day.
 - Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)
   once a week, since docs.rs rebuilds docs of existing releases.
-- No log files are written unless `log_dir` is set in the config file. The
-  server then writes daily-rolled JSON files there, one per process
-  (`docs-rs-mcp.<pid>.<date>.log`); CLI calls share one file per day
-  (`docs-rs-mcp.cli.<date>.log`). Files older than 30 days are deleted.
+- No log files are written unless `log_dir` is set in the config file. Then
+  all server and CLI processes write JSON lines to one file per day
+  (`docs-rs-mcp.<date>.log`, UTC); the newest 30 files are kept. Every line
+  carries a `main` span with the process's `pid` and `mode` (`mcp` or `cli`).
 - Each process logs an "instance started" event recording the cwd, the
   version, the config file path and the config in use.
 - Every tool call logs a "tool call" event: the client (MCP client name and
