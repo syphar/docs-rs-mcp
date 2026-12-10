@@ -10,9 +10,8 @@ pub(crate) struct ChangelogArgs {
     #[serde(flatten)]
     #[command(flatten)]
     pub(crate) release: ReleaseArgs,
-    /// Optional version string to extract a specific section for (best-effort:
-    /// matches a markdown heading containing this string). Omit to return the
-    /// full changelog.
+    /// Version whose changelog section to return, as written in its heading
+    /// (e.g. "0.8.8"). Omit to return every release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub(crate) section_version: Option<String>,

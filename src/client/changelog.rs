@@ -7,8 +7,7 @@ use tokio::fs;
 pub(crate) struct Changelog {
     /// Name of the file the changelog was read from (e.g. `"CHANGELOG.md"`).
     pub(crate) source_file: String,
-    /// Raw file content. If the changelog is huge, the caller can scope by
-    /// passing a `version` filter to extract just one release.
+    /// Parsed release sections, or just the requested one.
     pub(crate) releases: Vec<Release>,
 }
 
@@ -62,8 +61,7 @@ pub(crate) async fn changelog(
     let filtered: Vec<_> = if let Some(section_version) = section_version {
         let Some(release) = entries.get(section_version) else {
             return Err(Error::ResourceNotFound(format!(
-                "version {} in changelog",
-                section_version
+                "changelog section for version {section_version}"
             )));
         };
         vec![release]

@@ -38,6 +38,15 @@ struct CrateOverviewResult {
 
 const README_CHARS: usize = 4_000;
 
+#[tracing::instrument(
+    name = "tool.crate_overview",
+    skip(context),
+    fields(
+        krate = %args.docs.krate,
+        version = %args.docs.version.as_ref(),
+        target = args.docs.target.as_deref(),
+    ),
+)]
 pub(crate) async fn handle(
     context: &Context,
     args: CrateOverviewArgs,

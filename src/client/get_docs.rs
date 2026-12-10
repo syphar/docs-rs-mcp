@@ -187,8 +187,8 @@ async fn fetch_rustdoc_json(
 /// a platform segment). Assumes the crate's API is the same across targets,
 /// which holds for crates that don't gate items on `#[cfg(target_os = ...)]`.
 ///
-/// Returns `Ok(None)` only when even the crate's default build doesn't exist
-/// (typically: unknown crate or version).
+/// Returns `VersionNotFound` when even the crate's default build doesn't
+/// exist (typically: unknown crate or version).
 #[instrument(skip(context))]
 pub(crate) async fn get_docs(
     context: &Context,

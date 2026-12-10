@@ -15,7 +15,7 @@ pub(crate) enum Error {
     #[error("missing metadata in crate: {0}")]
     MissingMetadata(String),
 
-    #[error("resource not found")]
+    #[error("{0} not found")]
     ResourceNotFound(String),
 
     #[error("{}", unsupported_format_message(.krate, .version, *.format_version))]

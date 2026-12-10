@@ -155,8 +155,8 @@ pub(crate) async fn parse_cargo_manifest(
 
 /// Convenience: fetch the crate archive (if needed), read `Cargo.toml`, and
 /// parse it into the typed `cargo_manifest::Manifest`. Pure parser — does
-/// not shell out to `cargo`. Returns `Ok(None)` when the crate/version isn't
-/// on crates.io.
+/// not shell out to `cargo`. Returns `VersionNotFound` when the crate/version
+/// isn't on crates.io.
 #[instrument(skip(context))]
 pub(crate) async fn fetch_cargo_manifest(
     context: &Context,

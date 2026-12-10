@@ -3,7 +3,7 @@ use anyhow::Result;
 use cargo_manifest::{Dependency as ManifestDep, DepsSet};
 use serde::Serialize;
 
-#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DependencyKind {
     Normal,
@@ -89,11 +89,7 @@ pub(crate) async fn manifest_dependencies(
         }
     }
 
-    out.sort_by(|a, b| {
-        a.name
-            .cmp(&b.name)
-            .then_with(|| format!("{:?}", a.kind).cmp(&format!("{:?}", b.kind)))
-    });
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.kind.cmp(&b.kind)));
     Ok(out)
 }
 
