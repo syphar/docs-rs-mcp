@@ -130,6 +130,9 @@ docs-rs-mcp get-item axum 0.8.4 axum::Router --verbosity signature
 docs-rs-mcp search-items tokio 1.47.1 --query spawn --kind function
 ```
 
+In a terminal the JSON is pretty-printed; when piped (as agents run it) it's
+exactly the text the MCP tool returns.
+
 `docs-rs-mcp --help` lists the commands, `docs-rs-mcp <command> --help`
 shows the full tool description and arguments.
 

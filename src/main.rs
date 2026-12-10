@@ -1,4 +1,8 @@
-use std::{env, process};
+use std::{
+    env,
+    io::{self, IsTerminal as _},
+    process,
+};
 
 use crate::{
     cli::{Cli, Command},
@@ -205,7 +209,14 @@ async fn main() -> Result<()> {
         }
         match result {
             Ok(result) => {
-                // Print the text content blocks, i.e. what an MCP client shows the model.
+                // Pretty JSON for humans in a terminal. Piped (as agents run it),
+                // print the text content blocks, i.e. what an MCP client shows the model.
+                if io::stdout().is_terminal()
+                    && let Some(value) = &result.structured_content
+                {
+                    println!("{}", serde_json::to_string_pretty(value)?);
+                    return Ok(());
+                }
                 for block in &result.content {
                     if let Some(text) = block.as_text() {
                         println!("{}", text.text);
