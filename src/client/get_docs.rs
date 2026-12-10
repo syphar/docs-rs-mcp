@@ -9,6 +9,7 @@ use std::{
     ops::{Deref, RangeInclusive},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tokio::{fs, task::spawn_blocking};
 use tracing::{debug, instrument, warn};
@@ -19,6 +20,10 @@ use tracing::{debug, instrument, warn};
 /// need [`upgrade_pre_57`].
 pub(crate) const SUPPORTED_FORMAT_VERSIONS: RangeInclusive<u32> =
     54..=rustdoc_types::FORMAT_VERSION;
+
+/// How long a cached rustdoc JSON file is used before it's revalidated with
+/// docs.rs.
+const REVALIDATE_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[derive(Debug)]
 pub(crate) struct LoadedDocs {
@@ -115,7 +120,7 @@ async fn fetch_rustdoc_json(
 
     // docs.rs rebuilds docs of existing releases, so a cached file is
     // revalidated with its stored ETag once the ETag file's mtime (the last
-    // successful check) is older than `rustdoc_json_revalidate_after`.
+    // successful check) is older than `REVALIDATE_AFTER`.
     let cached = fs::try_exists(&target_path).await?;
     let etag = if cached {
         let checked_ago = fs::metadata(&etag_path)
@@ -123,7 +128,7 @@ async fn fetch_rustdoc_json(
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok());
-        if checked_ago.is_some_and(|ago| ago < context.config().rustdoc_json_revalidate_after) {
+        if checked_ago.is_some_and(|ago| ago < REVALIDATE_AFTER) {
             debug!(target_path = %target_path.display(), "found recently checked rustdoc json");
             return Ok(target_path);
         }
@@ -510,6 +515,16 @@ mod tests {
 
     const VERSION: semver::Version = semver::Version::new(1, 0, 0);
 
+    /// Backdate the last check past `REVALIDATE_AFTER`, so the next load
+    /// revalidates.
+    fn expire(path: &Path) -> Result<()> {
+        std::fs::File::options()
+            .write(true)
+            .open(path.with_file_name("default_target.json.zst.etag"))?
+            .set_modified(std::time::SystemTime::now() - REVALIDATE_AFTER - REVALIDATE_AFTER)?;
+        Ok(())
+    }
+
     fn etag_of(path: &Path) -> String {
         std::fs::read_to_string(path.with_file_name("default_target.json.zst.etag")).unwrap()
     }
@@ -527,7 +542,8 @@ mod tests {
     #[tokio::test]
     async fn not_modified_keeps_the_cached_file() -> Result<()> {
         let mut env = test_env().await?;
-        cache_v1(&mut env).await?;
+        let cached = cache_v1(&mut env).await?;
+        expire(&cached)?;
         let mock = env
             .server
             .mock("GET", pinned_url("etagged").as_str())
@@ -546,7 +562,8 @@ mod tests {
     #[tokio::test]
     async fn rebuilt_docs_replace_the_cached_file() -> Result<()> {
         let mut env = test_env().await?;
-        cache_v1(&mut env).await?;
+        let cached = cache_v1(&mut env).await?;
+        expire(&cached)?;
         let mock = env
             .server
             .mock("GET", pinned_url("etagged").as_str())
@@ -566,7 +583,8 @@ mod tests {
     #[tokio::test]
     async fn failed_revalidation_uses_the_cached_file() -> Result<()> {
         let mut env = test_env().await?;
-        cache_v1(&mut env).await?;
+        let cached = cache_v1(&mut env).await?;
+        expire(&cached)?;
         let mock = env
             .server
             .mock("GET", pinned_url("etagged").as_str())
@@ -584,16 +602,13 @@ mod tests {
     async fn recently_checked_docs_skip_the_request() -> Result<()> {
         let mut env = test_env().await?;
         cache_v1(&mut env).await?;
-        let mut config = env.context().config().clone();
-        config.rustdoc_json_revalidate_after = std::time::Duration::from_secs(3600);
-        let context = Context::new(config).await?;
         let mock = env
             .server
             .mock("GET", pinned_url("etagged").as_str())
             .expect(0)
             .create();
 
-        let path = fetch_rustdoc_json(&context, "etagged", &VERSION, None).await?;
+        let path = fetch_rustdoc_json(env.context(), "etagged", &VERSION, None).await?;
 
         mock.assert();
         assert_eq!(std::fs::read_to_string(&path)?, "one");
@@ -605,14 +620,7 @@ mod tests {
         let mut env = test_env().await?;
         let path = cache_v1(&mut env).await?;
         let etag_path = path.with_file_name("default_target.json.zst.etag");
-        let week_and_a_day = std::time::Duration::from_secs(8 * 24 * 3600);
-        std::fs::File::options()
-            .write(true)
-            .open(&etag_path)?
-            .set_modified(std::time::SystemTime::now() - week_and_a_day)?;
-        let mut config = env.context().config().clone();
-        config.rustdoc_json_revalidate_after = week_and_a_day / 8 * 7;
-        let context = Context::new(config).await?;
+        expire(&path)?;
         let mock = env
             .server
             .mock("GET", pinned_url("etagged").as_str())
@@ -620,7 +628,7 @@ mod tests {
             .with_status(304)
             .create();
 
-        fetch_rustdoc_json(&context, "etagged", &VERSION, None).await?;
+        fetch_rustdoc_json(env.context(), "etagged", &VERSION, None).await?;
 
         mock.assert();
         let age = std::fs::metadata(&etag_path)?.modified()?.elapsed()?;
