@@ -165,12 +165,8 @@ fn find_member<'a>(
         }
         _ => {}
     }
-    let impls: Vec<&Impl> = type_impls(parent)?
-        .iter()
-        .filter_map(|id| match &docs.index.get(id)?.inner {
-            ItemEnum::Impl(imp) if imp.blanket_impl.is_none() => Some(imp),
-            _ => None,
-        })
+    let impls: Vec<&Impl> = type_impls(docs, parent)?
+        .filter(|imp| imp.blanket_impl.is_none())
         .collect();
     let inherent = impls.iter().filter(|imp| imp.trait_.is_none());
     let trait_impls = impls.iter().filter(|imp| imp.trait_.is_some());
@@ -341,6 +337,17 @@ mod tests {
         let item = get_item(&docs, path, Verbosity::Signature).expect("member resolves");
         assert_eq!(item.kind, kind);
         assert_eq!(item.name.as_deref(), path.last().copied());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_member_of_impl_for_another_type_returns_none() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        // `impl Sink<Message> for WebSocket` is in `Message`'s impl list.
+        let path = ["axum", "extract", "ws", "Message", "poll_ready"];
+        assert!(get_item(&docs, &path, Verbosity::Signature).is_none());
 
         Ok(())
     }

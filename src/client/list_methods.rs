@@ -41,17 +41,13 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
     let (type_id, item) = resolve_item(docs, type_path)?;
 
     let mut methods: Vec<Method> = Vec::new();
-    for impl_id in type_impls(item)? {
-        let Some(ItemEnum::Impl(imp)) = docs.index.get(impl_id).map(|i| &i.inner) else {
-            continue;
-        };
+    for imp in type_impls(docs, item)? {
         // rustdoc copies blanket impls (`impl<T> Into<U> for T`) onto every
         // type with `for_` set to the concrete type; `blanket_impl` marks them.
         if imp.blanket_impl.is_some() {
             continue;
         }
-        // rustdoc also lists impls that only mention the type, like
-        // `impl From<Type> for Vec<u8>`.
+        // Methods of impls for `&Type` aren't the type's own.
         match &imp.for_ {
             Type::ResolvedPath(p) if p.id == type_id => {}
             _ => continue,

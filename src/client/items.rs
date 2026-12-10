@@ -1,6 +1,6 @@
 //! Helpers shared by the rustdoc JSON queries.
 
-use rustdoc_types::{Id, ItemEnum};
+use rustdoc_types::{Id, Impl, ItemEnum, Type};
 
 /// Follow `pub use` chains to the item they point at. `None` when the chain
 /// leaves this crate, or is longer than 32 links (a cycle).
@@ -51,14 +51,37 @@ pub(crate) fn full_path(docs: &rustdoc_types::Crate, path: &rustdoc_types::Path)
     path_of(docs, &path.id).unwrap_or_else(|| path.path.clone())
 }
 
-/// Ids of the impls rustdoc records on a struct, enum, union or primitive;
-/// `None` for other items.
-pub(crate) fn type_impls(item: &rustdoc_types::Item) -> Option<&[Id]> {
-    match &item.inner {
-        ItemEnum::Struct(s) => Some(&s.impls),
-        ItemEnum::Enum(e) => Some(&e.impls),
-        ItemEnum::Union(u) => Some(&u.impls),
-        ItemEnum::Primitive(p) => Some(&p.impls),
-        _ => None,
+/// Impls of a struct, enum, union or primitive: `impl X for Type` and
+/// `impl X for &Type`, including blanket impls rustdoc copied onto the type.
+/// rustdoc's own list also has impls that only mention a struct, enum or
+/// union, like `impl From<Type> for Vec<u8>`; those are skipped. `None` for
+/// other items.
+pub(crate) fn type_impls<'a>(
+    docs: &'a rustdoc_types::Crate,
+    item: &'a rustdoc_types::Item,
+) -> Option<impl Iterator<Item = &'a Impl>> {
+    let (ids, is_primitive) = match &item.inner {
+        ItemEnum::Struct(s) => (&s.impls, false),
+        ItemEnum::Enum(e) => (&e.impls, false),
+        ItemEnum::Union(u) => (&u.impls, false),
+        // Impls on primitives have `Type::Primitive`/`Slice`/... as `Self`.
+        ItemEnum::Primitive(p) => (&p.impls, true),
+        _ => return None,
+    };
+    Some(
+        ids.iter()
+            .filter_map(move |id| match &docs.index.get(id)?.inner {
+                ItemEnum::Impl(imp) if is_primitive || is_type(&imp.for_, item.id) => Some(imp),
+                _ => None,
+            }),
+    )
+}
+
+/// Whether `ty` is the type `id`, or a reference to it.
+fn is_type(ty: &Type, id: Id) -> bool {
+    match ty {
+        Type::ResolvedPath(p) => p.id == id,
+        Type::BorrowedRef { type_, .. } => is_type(type_, id),
+        _ => false,
     }
 }

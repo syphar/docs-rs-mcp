@@ -3,7 +3,6 @@ use crate::client::{
     items::{full_path, type_impls},
     render,
 };
-use rustdoc_types::ItemEnum;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -26,15 +25,8 @@ pub(crate) struct Impl {
 /// impls for directly).
 pub(crate) fn list_impls(docs: &rustdoc_types::Crate, type_path: &[&str]) -> Option<Vec<Impl>> {
     let (_id, item) = resolve_item(docs, type_path)?;
-    let impl_ids = type_impls(item)?;
-
-    let mut out: Vec<Impl> = impl_ids
-        .iter()
-        .filter_map(|impl_id| {
-            let impl_item = docs.index.get(impl_id)?;
-            let ItemEnum::Impl(imp) = &impl_item.inner else {
-                return None;
-            };
+    let mut out: Vec<Impl> = type_impls(docs, item)?
+        .filter_map(|imp| {
             let trait_ = imp.trait_.as_ref()?;
             Some(Impl {
                 trait_path: full_path(docs, trait_),
@@ -96,6 +88,19 @@ mod tests {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
         let path = ["axum", "no_such_type"];
         assert!(list_impls(&docs, &path).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn skips_impls_that_only_mention_the_type() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        let impls = list_impls(&docs, &["axum", "extract", "ws", "Message"]).expect("Message");
+        let signatures: Vec<&str> = impls.iter().map(|i| i.signature.as_str()).collect();
+
+        assert!(signatures.contains(&"impl From<String> for Message"));
+        assert!(!signatures.contains(&"impl From<Message> for Vec<u8>"));
+        assert!(!signatures.contains(&"impl Sink<Message> for WebSocket"));
         Ok(())
     }
 }
