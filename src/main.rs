@@ -16,21 +16,11 @@ use figment::{
     Figment,
     providers::{Format as _, Serialized, Toml},
 };
-use opentelemetry::KeyValue;
-use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_otlp::{SpanExporter, WithExportConfig as _};
-use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
 use rmcp::{ServiceExt, transport::stdio};
 use tokio::fs;
 use tracing::{error, info, level_filters::LevelFilter};
 use tracing_appender::rolling;
-use tracing_subscriber::{
-    EnvFilter, Layer,
-    filter::{FilterExt as _, filter_fn},
-    fmt,
-    layer::SubscriberExt,
-    util::SubscriberInitExt,
-};
+use tracing_subscriber::{EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 mod cli;
 mod client;
@@ -55,18 +45,11 @@ const ENV_NAME: &str = "DOCS_RS_MCP_LOG";
 ///     flushed to disk immediately (see `FlushOnWrite`) so we survive
 ///     SIGKILL with the log intact.
 ///
-///   - (optional) OTLP export to `config.setup_opentelemetry`, INFO+ —
-///     delivers spans to a collector (e.g. local Jaeger on `:4318`) for
-///     waterfall visualization. Only attached when the endpoint is set.
-///
 /// All layers honour `RUST_LOG` if set.
-///
-/// Returns the OTLP tracer provider (when configured) so the caller can flush
-/// and shut it down cleanly on exit.
 ///
 /// `log_to_file` is off in CLI mode: the per-PID file name would leave one
 /// file per invocation, which `max_log_files` never prunes.
-fn init_tracing(config: &Config, log_to_file: bool) -> Result<Option<SdkTracerProvider>> {
+fn init_tracing(config: &Config, log_to_file: bool) -> Result<()> {
     let pid = process::id();
 
     let stderr_layer = fmt::layer()
@@ -103,64 +86,12 @@ fn init_tracing(config: &Config, log_to_file: bool) -> Result<Option<SdkTracerPr
         None
     };
 
-    // Optional OTLP span export. `tracing_subscriber` implements `Layer` for
-    // `Option<L>`, so a `None` here is simply a no-op layer.
-    let (otel_layer, otel_provider) = match &config.opentelemetry_grpc_endpoint {
-        Some(endpoint) => {
-            // Use the OTLP gRPC (tonic) exporter rather than HTTP: the
-            // `opentelemetry-http` + `reqwest` path establishes the TCP
-            // connection but never sends the request body, failing every
-            // export with a bogus "network error". tonic shares no code with
-            // that path and integrates cleanly with our Tokio runtime.
-            let exporter = SpanExporter::builder()
-                .with_tonic()
-                .with_endpoint(endpoint.as_str())
-                .build()?;
-
-            let provider = SdkTracerProvider::builder()
-                .with_batch_exporter(exporter)
-                // `pid` is a process-wide constant, so it belongs on the
-                // Resource (attached to every exported span) rather than on a
-                // single span — OTel span attributes are not inherited by
-                // child spans, so a `pid` field on `serve` never reaches the
-                // `tool.*` spans.
-                .with_resource(
-                    Resource::builder()
-                        .with_service_name(APP_NAME)
-                        .with_attribute(KeyValue::new("process.pid", i64::from(pid)))
-                        .build(),
-                )
-                .build();
-
-            let layer = tracing_opentelemetry::layer()
-                .with_tracer(provider.tracer(APP_NAME))
-                .with_filter(
-                    EnvFilter::builder()
-                        .with_env_var(ENV_NAME)
-                        .with_default_directive(LevelFilter::INFO.into())
-                        .from_env_lossy()
-                        // rmcp's `serve_inner` span stays open for the whole
-                        // process, so under batch export its `tool.*` children
-                        // ship long before it does and appear parentless in
-                        // Jaeger. Excluding it from OTLP export makes each
-                        // `tool.*` span a root trace of its own.
-                        .and(filter_fn(|meta| {
-                            !(meta.is_span() && meta.name() == "serve_inner")
-                        })),
-                );
-
-            (Some(layer), Some(provider))
-        }
-        None => (None, None),
-    };
-
     tracing_subscriber::registry()
         .with(stderr_layer)
         .with(file_layer)
-        .with(otel_layer)
         .init();
 
-    Ok(otel_provider)
+    Ok(())
 }
 
 #[tokio::main]
@@ -184,7 +115,7 @@ async fn main() -> Result<()> {
         .merge(Toml::file(&config_file))
         .extract()?;
 
-    let otel_provider = init_tracing(&config, cli.command.is_none())?;
+    init_tracing(&config, cli.command.is_none())?;
 
     info!(
         cwd = env::current_dir()
@@ -201,13 +132,7 @@ async fn main() -> Result<()> {
     let context = Context::new(config).await?;
 
     if let Some(command) = cli.command {
-        let result = command.run(&context).await;
-        if let Some(provider) = otel_provider
-            && let Err(err) = provider.shutdown()
-        {
-            error!(?err, "opentelemetry shutdown error");
-        }
-        match result {
+        match command.run(&context).await {
             Ok(result) => {
                 // Pretty JSON for humans in a terminal. Piped (as agents run it),
                 // print the text content blocks, i.e. what an MCP client shows the model.
@@ -238,17 +163,6 @@ async fn main() -> Result<()> {
             error!(?e, "serving error");
         })?;
 
-    let result = service.waiting().await;
-
-    // The client closing stdin returns us here; flush any buffered spans before
-    // exit. On a hard SIGKILL this never runs, but the batch exporter will have
-    // already shipped everything up to its last tick.
-    if let Some(provider) = otel_provider
-        && let Err(err) = provider.shutdown()
-    {
-        error!(?err, "opentelemetry shutdown error");
-    }
-
-    result?;
+    service.waiting().await?;
     Ok(())
 }

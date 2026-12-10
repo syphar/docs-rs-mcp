@@ -97,10 +97,6 @@ pub(crate) struct Config {
     )]
     #[serde_as(as = "DurationSeconds<u64>")]
     pub(crate) resolver_cache_ttl: Duration,
-
-    /// OTLP gRPC endpoint for OpenTelemetry span export (omit to disable).
-    #[arg(long, value_name = "URL")]
-    pub(crate) opentelemetry_grpc_endpoint: Option<Url>,
 }
 
 impl fmt::Debug for Config {
@@ -111,13 +107,6 @@ impl fmt::Debug for Config {
             .field("docs_rs_server", &self.docs_rs_server.to_string())
             .field("static_crates_io", &self.static_crates_io.to_string())
             .field("resolver_cache_ttl", &self.resolver_cache_ttl.as_secs())
-            .field(
-                "opentelemetry_grpc_endpoint",
-                &self
-                    .opentelemetry_grpc_endpoint
-                    .as_ref()
-                    .map(|u| u.to_string()),
-            )
             .finish()
     }
 }
