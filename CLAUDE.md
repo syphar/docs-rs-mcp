@@ -1,0 +1,77 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with
+code in this repository.
+
+docs-rs-mcp is an MCP server (stdio) and CLI that answers questions about Rust
+crates from docs.rs rustdoc JSON and crates.io source archives.
+
+## Commands
+
+Toolchain is pinned in `rust-toolchain.toml`; `just` and `cargo-nextest` in
+`mise.toml` (`mise install`). CI runs the same recipes:
+
+```sh
+just format   # cargo fmt check; fixes locally but still fails
+just lint     # cargo clippy --all-targets --all-features -- -D warnings
+just test     # cargo nextest run --all-features --no-fail-fast
+cargo nextest run <filter>        # single test, e.g. `resolve_version`
+cargo run -- get-item axum 0.8.9 axum::Router --verbosity signature   # try a tool via the CLI
+```
+
+Tests run offline: `test_utils::test_env()` gives a `Context` whose docs.rs and
+static.crates.io base URLs point at a mockito server; `docs_fixture()` loads
+rustdoc JSON from `tests/fixtures/` (formats 46, 54, 56, 61, plus source zips).
+Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
+
+## Architecture
+
+- **Two front-ends, one set of handlers.** `server.rs` (rmcp `#[tool_router]`)
+  and `cli.rs` (clap subcommands) both call
+  `tools::<name>::handle(context, args)`. Each `tools/<name>.rs` holds the args
+  struct (derives both `clap::Args` and `serde::Deserialize` + `JsonSchema`) and
+  a thin handler; shared args are `tools::DocsArgs` (crate, version, target →
+  loads rustdoc JSON) and `tools::ReleaseArgs` (crate, version → source zip).
+- **`client/`** does the work. Network + cache: `status.rs` (docs.rs
+  `status.json` for `resolve_version`), `get_docs.rs` (rustdoc JSON),
+  `get_source.rs` (crate source zip). The rest are pure queries over
+  `rustdoc_types::Crate`; `get_item::find_item`/`resolve_item` resolve canonical
+  _and_ re-export paths and `Type::member` paths, and `items.rs` holds shared
+  helpers. Return typed `errors::Error`; `From<Error> for ErrorData` maps
+  network/IO to internal errors and everything else to not-found.
+- **`context.rs`**: config (optional TOML file; `log_dir` unset means no log
+  files), the moka caches (resolver: found versions only, 1h; parsed rustdoc
+  JSON: weighed by item count), and the base URLs tests override.
+
+### Data sources and caching
+
+- rustdoc JSON: `/crate/<name>/<ver>/<target>/json/<FORMAT_VERSION>.zst`, then
+  the newest format (`json.zst`), then the crate's default target
+  (`target_fallback`). Default target is the build host (`build.rs` →
+  `BUILD_TARGET`). Cached files are revalidated by ETag after a week.
+- Formats: `SUPPORTED_FORMAT_VERSIONS` in `get_docs.rs`; older formats are
+  upgraded on a `serde_json::Value` in `upgrade_pre_57` before parsing. Some
+  docs.rs files are zstd-compressed twice (`open_rustdoc_json` handles it).
+  Newer formats are rejected with "Update docs-rs-mcp" (no best-effort parse).
+- Sources: `static.crates.io/crates/<name>/<name>-<ver>.zip`, read in place via
+  `get_source::Source` (never unpacked). Cache paths use the crates.io index
+  layout (`client::dir_for_crate`); downloads go through `cache_dir/_tmp/`.
+- Only docs.rs and static.crates.io are contacted (no crates.io API / index).
+
+## Changing or adding a tool
+
+- The tool description _is_ `instructions/tools/<name>.md`
+  (`#[doc = include_str!]` in `server.rs`, `long_about` in `cli.rs`). Tests
+  require it to match the file, stay ≤150 words and state what it returns;
+  server-level text is `instructions/server.md`.
+- A new tool needs a `#[tool]` method in `server.rs`, a `Command` variant in
+  `cli.rs` (a test checks every tool has a subcommand), and possibly
+  `skills/docs-rs-mcp/SKILL.md` (shipped via `docs-rs-mcp skill --install`).
+- Crate names and targets are validated by `types::names::{CrateName, Target}`
+  since they end up in URLs and cache paths; `types::semver::VersionReq` treats
+  a bare `1.2.3` as exact.
+
+## Conventions
+
+- One commit per change; messages are lowercase imperative and explain why.
+- In server mode nothing may write to stdout (JSON-RPC over stdio).
