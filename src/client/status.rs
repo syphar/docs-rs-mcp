@@ -1,5 +1,5 @@
-use crate::{client::CLIENT, context::Context};
-use anyhow::Result;
+use crate::{client::CLIENT, context::Context, errors::Error};
+use anyhow::Context as _;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -13,29 +13,26 @@ pub(crate) async fn get_docs_status(
     context: &Context,
     krate: &str,
     req_version: impl Into<&semver::VersionReq>,
-) -> Result<Option<Status>> {
+) -> Result<Status, Error> {
     let req_version = req_version.into();
+    let url = context
+        .docs_rs_server
+        .join(&format!("/crate/{krate}/{req_version}/status.json"))
+        .context("can't build status url")?;
 
-    let response = CLIENT
-        .get(
-            context
-                .docs_rs_server
-                .join(&format!("/crate/{krate}/{req_version}/status.json"))?,
-        )
-        .send()
-        .await?;
-
+    let response = CLIENT.get(url.clone()).send().await?;
     if response.status() == StatusCode::NOT_FOUND {
-        return Ok(None);
+        return Err(Error::VersionNotFound(url));
     }
 
-    Ok(Some(response.error_for_status()?.json().await?))
+    Ok(response.error_for_status()?.json().await?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_utils::test_env;
+    use anyhow::Result;
 
     #[tokio::test]
     async fn test_success() -> Result<()> {
@@ -62,7 +59,7 @@ mod tests {
                 &semver::VersionReq::parse("1.2.3").unwrap(),
             )
             .await?,
-            Some(status)
+            status
         );
 
         Ok(())
@@ -78,15 +75,15 @@ mod tests {
             .with_status(404)
             .create();
 
-        assert!(
+        assert!(matches!(
             get_docs_status(
                 env.context(),
                 "itertools",
                 &semver::VersionReq::parse("1.2.3").unwrap(),
             )
-            .await?
-            .is_none(),
-        );
+            .await,
+            Err(Error::VersionNotFound(_))
+        ));
 
         Ok(())
     }

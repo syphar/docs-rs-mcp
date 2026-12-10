@@ -1,10 +1,9 @@
 use crate::types::names::CrateName;
 use crate::{
-    client::status::get_docs_status, context::Context, tools::render_response,
+    client::status::get_docs_status, context::Context, errors::Error, tools::render_response,
     types::semver::VersionReq,
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
-use std::sync::Arc;
 
 #[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ResolveVersionArgs {
@@ -30,28 +29,16 @@ pub(crate) async fn handle(
     context: &Context,
     args: ResolveVersionArgs,
 ) -> Result<CallToolResult, McpError> {
+    // Errors, including "not found", aren't cached.
     let status = context
         .resolver_cache
         .entry((args.krate.to_string(), args.req.clone().into()))
-        .or_try_insert_with::<_, anyhow::Error>(async move {
-            Ok(Arc::new(
-                get_docs_status(context, &args.krate, args.req.as_ref()).await?,
-            ))
-        })
-        .await;
+        .or_try_insert_with(get_docs_status(context, &args.krate, args.req.as_ref()))
+        .await
+        .map_err(Error::from)?
+        .into_value();
 
-    if let Some(status) = status
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?
-        .into_value()
-        .as_ref()
-    {
-        Ok(render_response(status)?)
-    } else {
-        Err(McpError::resource_not_found(
-            "crate or version not found",
-            None,
-        ))
-    }
+    render_response(status)
 }
 
 #[cfg(test)]
@@ -112,6 +99,28 @@ mod tests {
             tokio_result.structured_content,
             Some(serde_json::to_value(tokio)?)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn not_found_is_not_cached() -> Result<()> {
+        let mut env = test_env().await?;
+        let mock = env
+            .server
+            .mock("GET", "/crate/missing/*/status.json")
+            .with_status(404)
+            .expect(2)
+            .create();
+
+        for _ in 0..2 {
+            let args = ResolveVersionArgs {
+                krate: "missing".parse().unwrap(),
+                req: VersionReq::default(),
+            };
+            assert!(handle(env.context(), args).await.is_err());
+        }
+
+        mock.assert();
         Ok(())
     }
 }
