@@ -1,0 +1,33 @@
+---
+name: docs-rs-mcp
+description: Look up Rust crate documentation from docs.rs and crates.io with the `docs-rs-mcp` CLI. Use for public APIs, item signatures and docs, methods, trait impls, modules, examples, feature flags, versions, package metadata, manifest dependencies, READMEs and changelogs of crates published on crates.io. Prefer it over web search or scraping HTML docs. Not for downloads, owners, popularity or vulnerability audits.
+---
+
+# docs-rs-mcp
+
+`docs-rs-mcp <command> ...` prints one JSON result to stdout. Errors go to
+stderr with a non-zero exit code. Run `docs-rs-mcp --help` for the commands
+and `docs-rs-mcp <command> --help` for their arguments.
+
+## Workflow
+
+1. Get an exact version. Use the one in `Cargo.lock` when the crate is a
+   dependency of the current project; otherwise resolve it:
+   `docs-rs-mcp resolve-version serde latest` (also accepts `1.0`, `^1.2`, ...).
+2. Every other command takes the exact version, never a range.
+3. Item paths are fully qualified, including the crate name. Re-exports
+   resolve to the canonical path.
+
+## Examples
+
+```sh
+docs-rs-mcp crate-overview axum 0.8.4
+docs-rs-mcp search-items axum 0.8.4 --query router --kind struct
+docs-rs-mcp get-item axum 0.8.4 axum::Router --verbosity signature
+docs-rs-mcp list-methods axum 0.8.4 axum::Router
+docs-rs-mcp inspect-feature-flags tokio 1.47.1
+```
+
+Results cover the documented public surface of the crate. Read the local
+source when internals matter. Results default to the host target; pass
+`--target <triple>` when the project builds for another one.

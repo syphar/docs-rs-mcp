@@ -1,6 +1,7 @@
 use std::{env, process};
 
 use crate::{
+    cli::{Cli, Command},
     context::{Config, Context},
     server::DocsServer,
 };
@@ -27,6 +28,7 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+mod cli;
 mod client;
 mod context;
 mod errors;
@@ -57,14 +59,11 @@ const ENV_NAME: &str = "DOCS_RS_MCP_LOG";
 ///
 /// Returns the OTLP tracer provider (when configured) so the caller can flush
 /// and shut it down cleanly on exit.
-fn init_tracing(config: &Config) -> Result<Option<SdkTracerProvider>> {
+///
+/// `log_to_file` is off in CLI mode: the per-PID file name would leave one
+/// file per invocation, which `max_log_files` never prunes.
+fn init_tracing(config: &Config, log_to_file: bool) -> Result<Option<SdkTracerProvider>> {
     let pid = process::id();
-    let file_appender = rolling::Builder::new()
-        .rotation(rolling::Rotation::DAILY)
-        .filename_prefix(format!("{APP_NAME}.{pid}"))
-        .filename_suffix("log")
-        .max_log_files(10)
-        .build(&config.log_dir)?;
 
     let stderr_layer = fmt::layer()
         .compact()
@@ -76,16 +75,29 @@ fn init_tracing(config: &Config) -> Result<Option<SdkTracerProvider>> {
                 .from_env_lossy(),
         );
 
-    let file_layer = fmt::layer()
-        .json()
-        .with_ansi(false)
-        .with_writer(file_appender)
-        .with_filter(
-            EnvFilter::builder()
-                .with_env_var(ENV_NAME)
-                .with_default_directive(LevelFilter::INFO.into())
-                .from_env_lossy(),
-        );
+    let file_layer = if log_to_file {
+        let file_appender = rolling::Builder::new()
+            .rotation(rolling::Rotation::DAILY)
+            .filename_prefix(format!("{APP_NAME}.{pid}"))
+            .filename_suffix("log")
+            .max_log_files(10)
+            .build(&config.log_dir)?;
+
+        Some(
+            fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_writer(file_appender)
+                .with_filter(
+                    EnvFilter::builder()
+                        .with_env_var(ENV_NAME)
+                        .with_default_directive(LevelFilter::INFO.into())
+                        .from_env_lossy(),
+                ),
+        )
+    } else {
+        None
+    };
 
     // Optional OTLP span export. `tracing_subscriber` implements `Layer` for
     // `Option<L>`, so a `None` here is simply a no-op layer.
@@ -157,12 +169,18 @@ async fn main() -> Result<()> {
 
     fs::create_dir_all(&config_file.parent().unwrap()).await?;
 
+    let cli = Cli::parse();
+
+    if let Some(Command::Skill { install }) = cli.command {
+        return cli::skill(install);
+    }
+
     let config: Config = Figment::new()
-        .merge(Serialized::defaults(Config::try_parse()?))
+        .merge(Serialized::defaults(cli.config))
         .merge(Toml::file(&config_file))
         .extract()?;
 
-    let otel_provider = init_tracing(&config)?;
+    let otel_provider = init_tracing(&config, cli.command.is_none())?;
 
     info!(
         cwd = env::current_dir()
@@ -177,6 +195,25 @@ async fn main() -> Result<()> {
     info!(log_dir = %config.log_dir.display(), "tracing initialized");
 
     let context = Context::new(config).await?;
+
+    if let Some(command) = cli.command {
+        let result = command.run(&context).await;
+        if let Some(provider) = otel_provider
+            && let Err(err) = provider.shutdown()
+        {
+            error!(?err, "opentelemetry shutdown error");
+        }
+        match result {
+            Ok(result) => {
+                println!("{}", result.structured_content.unwrap_or_default());
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("error: {}", err.message);
+                process::exit(1);
+            }
+        }
+    }
 
     let service = DocsServer::new(context)
         .serve(stdio())

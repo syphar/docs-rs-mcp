@@ -30,7 +30,7 @@ pub struct DocsServer {
     config: Context,
 }
 
-#[tool_router]
+#[tool_router(vis = "pub(crate)")]
 impl DocsServer {
     pub fn new(config: Context) -> Self {
         Self {

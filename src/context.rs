@@ -3,7 +3,7 @@ use crate::{
     client::{get_docs::LoadedDocs, status::Status},
 };
 use anyhow::Result;
-use clap::Parser;
+use clap::Args;
 use directories::BaseDirs;
 use moka::future::Cache;
 use reqwest::Url;
@@ -49,13 +49,12 @@ fn parse_seconds(value: &str) -> Result<Duration, num::ParseIntError> {
     value.parse::<u64>().map(Duration::from_secs)
 }
 
-/// Command-line arguments. Every option is optional so that an unset flag
+/// Global command-line options. Every option is optional so that an unset flag
 /// falls through to the config file, the environment, or the built-in default
 /// (in that order of precedence). The flag names line up 1:1 with the
 /// [`Config`] fields so clap's output can be merged straight into figment.
 #[serde_as]
-#[derive(Clone, Parser, Serialize, Deserialize)]
-#[command(name = APP_NAME, version, about)]
+#[derive(Clone, Args, Serialize, Deserialize)]
 pub(crate) struct Config {
     /// Directory for cached rustdoc JSON and manifests.
     #[arg(
