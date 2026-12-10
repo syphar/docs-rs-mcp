@@ -24,7 +24,7 @@ pub(crate) struct Context {
     pub(crate) resolver_cache: Cache<(String, semver::VersionReq), Arc<Option<Status>>>,
     pub(crate) rustdoc_json_cache: Cache<DocsKey, Arc<LoadedDocs>>,
     pub(crate) cargo_manifest_cache: Cache<DocsKey, Arc<cargo_manifest::Manifest>>,
-    /// The crates.io index, located in cargo's cache under `cargo_home`.
+    /// The crates.io index, located in cargo's cache (`$CARGO_HOME`).
     pub(crate) crates_io_index: crates_index::SparseIndex,
     /// The index's `config.json`, loaded once on the first crate download.
     pub(crate) index_config: OnceCell<crates_index::IndexConfig>,
@@ -41,10 +41,7 @@ impl Context {
                 .build(),
             rustdoc_json_cache: Cache::builder().build(),
             cargo_manifest_cache: Cache::builder().build(),
-            crates_io_index: crates_index::SparseIndex::with_path(
-                &config.cargo_home,
-                config.crates_io_index.as_str(),
-            )?,
+            crates_io_index: crates_index::SparseIndex::new_cargo_default()?,
             index_config: OnceCell::new(),
             config,
         })
@@ -89,24 +86,6 @@ pub(crate) struct Config {
     )]
     pub(crate) docs_rs_server: Url,
 
-    /// Cargo home directory; cargo's cached crates.io index config is reused
-    /// from here.
-    #[arg(
-        long,
-        value_name = "DIR",
-        default_value_os_t = home::cargo_home().expect("can't find cargo home")
-    )]
-    pub(crate) cargo_home: PathBuf,
-
-    /// crates.io sparse index. Its `config.json` provides the crate download
-    /// URL template.
-    #[arg(
-        long,
-        value_name = "URL",
-        default_value_t = Url::parse("sparse+https://index.crates.io/").unwrap()
-    )]
-    pub(crate) crates_io_index: Url,
-
     /// How long (in seconds) to cache version resolution results.
     #[arg(
         long,
@@ -124,8 +103,6 @@ impl fmt::Debug for Config {
             .field("cache_dir", &self.cache_dir.display())
             .field("log_dir", &self.log_dir.display())
             .field("docs_rs_server", &self.docs_rs_server.to_string())
-            .field("cargo_home", &self.cargo_home.display())
-            .field("crates_io_index", &self.crates_io_index.to_string())
             .field("resolver_cache_ttl", &self.resolver_cache_ttl.as_secs())
             .finish()
     }

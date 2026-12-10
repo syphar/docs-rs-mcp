@@ -232,8 +232,6 @@ mod tests {
             assert!(path.join("Cargo.toml").exists());
             assert!(path.join("README.md").exists());
         }
-        // One index config fetch, shared by all downloads.
-        env.index_config.assert();
         Ok(())
     }
 }

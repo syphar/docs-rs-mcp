@@ -13,7 +13,6 @@ use tokio::task::spawn_blocking;
 pub(crate) struct TestEnv {
     context: Context,
     pub(crate) server: mockito::ServerGuard,
-    pub(crate) index_config: mockito::Mock,
     _cache_dir: tempfile::TempDir,
 }
 
@@ -24,15 +23,7 @@ impl TestEnv {
 }
 
 pub(crate) async fn test_env() -> Result<TestEnv> {
-    let mut server = mockito::Server::new_async().await;
-    // Crate downloads go to `/crates/<name>/<name>-<version>.crate`.
-    let index_config = server
-        .mock("GET", "/config.json")
-        .with_body(format!(
-            r#"{{"dl": "{}/crates/{{crate}}/{{crate}}-{{version}}.crate"}}"#,
-            server.url()
-        ))
-        .create();
+    let server = mockito::Server::new_async().await;
 
     let cache_dir = spawn_blocking(tempfile::TempDir::new).await??;
     let server_url = Url::parse(&server.url()).unwrap();
@@ -40,15 +31,26 @@ pub(crate) async fn test_env() -> Result<TestEnv> {
         cache_dir: cache_dir.path().to_path_buf(),
         log_dir: cache_dir.path().join("logs"),
         docs_rs_server: server_url.clone(),
-        cargo_home: cache_dir.path().join("cargo"),
-        crates_io_index: Url::parse(&format!("sparse+{server_url}")).unwrap(),
         resolver_cache_ttl: Duration::from_secs(0),
     };
 
+    let context = Context::new(config).await?;
+    // Crate downloads go to `/crates/<name>/<name>-<version>.crate` on the
+    // mock server, instead of crates.io's index config.
+    context
+        .index_config
+        .set(crates_index::IndexConfig {
+            dl: format!(
+                "{}/crates/{{crate}}/{{crate}}-{{version}}.crate",
+                server.url()
+            ),
+            api: None,
+        })
+        .expect("index config is unset in a new context");
+
     Ok(TestEnv {
-        context: Context::new(config).await?,
+        context,
         server,
-        index_config,
         _cache_dir: cache_dir,
     })
 }
