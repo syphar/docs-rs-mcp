@@ -3,9 +3,10 @@ use crate::{
     context::Context,
     errors::Error,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde::Serialize;
-use tokio::fs;
+use std::path::Path;
+use tokio::{fs, task::spawn_blocking};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Example {
@@ -24,10 +25,9 @@ pub(crate) struct Example {
     pub(crate) content: Option<String>,
 }
 
-/// List examples for a crate. Uses `cargo-manifest` to read both explicit
-/// `[[example]]` entries from `Cargo.toml` and auto-discovered `examples/*.rs`
-/// files, respecting `autoexamples = false`. Returns `None` if the crate has
-/// no examples (no `[[example]]` and no `examples/` directory).
+/// List examples for a crate: explicit `[[example]]` entries from
+/// `Cargo.toml` plus auto-discovered `examples/*.rs` files, respecting
+/// `autoexamples = false`. Empty when the crate ships no examples.
 pub(crate) async fn find_examples(
     context: &Context,
     krate: &str,
@@ -35,15 +35,22 @@ pub(crate) async fn find_examples(
     include_content: bool,
 ) -> Result<Vec<Example>, Error> {
     let source_dir = fetch_source(context, krate, version).await?;
+    examples_in(&source_dir, include_content).await
+}
 
-    // `from_path` calls `complete_from_path` under the hood — fills in
-    // auto-discovered examples from `examples/*.rs`.
-    // let manifest = cargo_manifest::Manifest::from_path(source_dir.join("Cargo.toml"))?;
-    let manifest = parse_cargo_manifest(&source_dir).await?;
-
-    if manifest.example.is_empty() {
-        return Ok(vec![]);
-    }
+async fn examples_in(source_dir: &Path, include_content: bool) -> Result<Vec<Example>, Error> {
+    let mut manifest = parse_cargo_manifest(source_dir).await?;
+    // Older crates were published without explicit `[[example]]` entries;
+    // cargo finds those on disk, and so does `complete_from_path`.
+    let cargo_toml = source_dir.join("Cargo.toml");
+    let manifest = spawn_blocking(move || {
+        manifest
+            .complete_from_path(&cargo_toml)
+            .context("discovering crate targets")?;
+        anyhow::Ok(manifest)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
 
     let mut examples = Vec::new();
     for product in manifest.example {
@@ -70,8 +77,6 @@ pub(crate) async fn find_examples(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
     use crate::test_utils::test_env;
 
@@ -125,6 +130,27 @@ mod tests {
         let with_content = find_examples(env.context(), "itertools", &version, true).await?;
         assert!(with_content[0].content.is_some());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discovers_examples_not_listed_in_the_manifest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"old\"\nversion = \"0.1.0\"\n",
+        )?;
+        std::fs::create_dir_all(root.join("src"))?;
+        std::fs::write(root.join("src/lib.rs"), "")?;
+        std::fs::create_dir_all(root.join("examples"))?;
+        std::fs::write(root.join("examples/demo.rs"), "fn main() {}")?;
+
+        let examples = examples_in(root, true).await?;
+
+        assert_eq!(examples.len(), 1);
+        assert_eq!(examples[0].name, "demo");
+        assert_eq!(examples[0].content.as_deref(), Some("fn main() {}"));
         Ok(())
     }
 }
