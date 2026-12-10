@@ -83,10 +83,10 @@ mod tests {
     async fn test_axum_metadata() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 8, 9);
-        let fixture = crate::test_utils::fixture("axum-0.8.9.crate")?;
+        let fixture = crate::test_utils::fixture("axum-0.8.9.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/axum/axum-0.8.9.crate")
+            .mock("GET", "/crates/axum/axum-0.8.9.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();

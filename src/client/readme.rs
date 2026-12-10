@@ -1,19 +1,17 @@
 use crate::{
     client::{
         crate_metadata::local,
-        get_source::{fetch_source, parse_cargo_manifest},
+        get_source::{Source, fetch_source},
     },
     context::Context,
     errors::Error,
 };
 use anyhow::Result;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
-use tokio::fs;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Readme {
-    /// Path of the README file inside the extracted crate source.
+    /// Path of the README file inside the crate source, e.g. `README.md`.
     pub(crate) source_file: String,
     /// README contents, decoded as UTF-8 with replacement for invalid bytes.
     pub(crate) content: String,
@@ -21,38 +19,26 @@ pub(crate) struct Readme {
 
 const DEFAULT_README_CANDIDATES: &[&str] = &["README.md", "README.txt", "README"];
 
-async fn default_readme(source_dir: &Path) -> Result<PathBuf, Error> {
-    for candidate in DEFAULT_README_CANDIDATES {
-        let path = source_dir.join(candidate);
-        if fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-    }
-
-    Err(Error::MissingSourceFile(
-        DEFAULT_README_CANDIDATES.join(","),
-    ))
-}
-
-async fn manifest_readme(source_dir: &Path) -> Result<PathBuf, Error> {
-    let manifest = parse_cargo_manifest(source_dir).await?;
-    let Some(pkg) = manifest.package.as_ref() else {
-        return default_readme(source_dir).await;
-    };
-
-    match local(&pkg.readme) {
-        Some(cargo_manifest::StringOrBool::String(path)) => {
-            let path = source_dir.join(path);
-            if fs::try_exists(&path).await? {
-                Ok(path)
-            } else {
-                Err(Error::MissingSourceFile("no readme in crate".to_string()))
-            }
-        }
+/// Path of the README: the one `package.readme` names, or the first default
+/// name that exists.
+fn readme_path(source: &mut Source) -> Result<String, Error> {
+    let manifest = source.manifest()?;
+    let named = manifest.package.as_ref().and_then(|pkg| local(&pkg.readme));
+    match named {
+        Some(cargo_manifest::StringOrBool::String(path)) => Ok(path),
         Some(cargo_manifest::StringOrBool::Bool(false)) => Err(Error::MissingSourceFile(
             "readme disabled in crate".to_string(),
         )),
-        Some(cargo_manifest::StringOrBool::Bool(true)) | None => default_readme(source_dir).await,
+        Some(cargo_manifest::StringOrBool::Bool(true)) | None => {
+            for candidate in DEFAULT_README_CANDIDATES {
+                if source.read(candidate)?.is_some() {
+                    return Ok(candidate.to_string());
+                }
+            }
+            Err(Error::MissingSourceFile(
+                DEFAULT_README_CANDIDATES.join(","),
+            ))
+        }
     }
 }
 
@@ -61,15 +47,15 @@ pub(crate) async fn readme(
     krate: &str,
     version: &semver::Version,
 ) -> Result<Readme, Error> {
-    let source_dir = fetch_source(context, krate, version).await?;
-    let readme_path = manifest_readme(&source_dir).await?;
-
-    let bytes = fs::read(&readme_path).await?;
-    let content = String::from_utf8_lossy(&bytes).into_owned();
+    let mut source = fetch_source(context, krate, version).await?;
+    let path = readme_path(&mut source)?;
+    let bytes = source
+        .read(&path)?
+        .ok_or_else(|| Error::MissingSourceFile(path.clone()))?;
 
     Ok(Readme {
-        source_file: readme_path.display().to_string(),
-        content,
+        content: String::from_utf8_lossy(&bytes).into_owned(),
+        source_file: path,
     })
 }
 
@@ -82,10 +68,10 @@ mod tests {
     async fn test_axum_readme() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 8, 9);
-        let fixture = crate::test_utils::fixture("axum-0.8.9.crate")?;
+        let fixture = crate::test_utils::fixture("axum-0.8.9.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/axum/axum-0.8.9.crate")
+            .mock("GET", "/crates/axum/axum-0.8.9.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();

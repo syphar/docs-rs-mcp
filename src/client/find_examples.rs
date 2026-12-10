@@ -1,20 +1,23 @@
 use crate::{
-    client::get_source::{fetch_source, parse_cargo_manifest},
+    client::get_source::{Source, fetch_source},
     context::Context,
     errors::Error,
 };
 use anyhow::{Context as _, Result};
 use serde::Serialize;
-use std::path::Path;
-use tokio::{fs, task::spawn_blocking};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+use tokio::task::spawn_blocking;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Example {
     /// Cargo's idea of the example's name (what you'd pass to
     /// `cargo run --example <name>`).
     pub(crate) name: String,
-    /// Absolute path of the example file on disk (in the server's extracted
-    /// crate cache). The AI can read this directly with its own file tool.
+    /// Absolute path of the example file on disk, unpacked into the server's
+    /// cache. The AI can read this directly with its own file tool.
     pub(crate) path: String,
     /// Features that must be enabled for this example to compile (from
     /// `required-features` in `Cargo.toml`).
@@ -27,47 +30,59 @@ pub(crate) struct Example {
 
 /// List examples for a crate: explicit `[[example]]` entries from
 /// `Cargo.toml` plus auto-discovered `examples/*.rs` files, respecting
-/// `autoexamples = false`. Empty when the crate ships no examples.
+/// `autoexamples = false`. Empty when the crate ships no examples. Each
+/// example's directory is unpacked into the cache so its path can be read.
 pub(crate) async fn find_examples(
     context: &Context,
     krate: &str,
     version: &semver::Version,
     include_content: bool,
 ) -> Result<Vec<Example>, Error> {
-    let source_dir = fetch_source(context, krate, version).await?;
-    examples_in(&source_dir, include_content).await
+    let source = fetch_source(context, krate, version).await?;
+    // Discovery and unpacking do blocking file I/O.
+    spawn_blocking(move || examples_in(source, include_content))
+        .await
+        .map_err(anyhow::Error::from)?
 }
 
-async fn examples_in(source_dir: &Path, include_content: bool) -> Result<Vec<Example>, Error> {
-    let mut manifest = parse_cargo_manifest(source_dir).await?;
+fn examples_in(mut source: Source, include_content: bool) -> Result<Vec<Example>, Error> {
+    let mut manifest = source.manifest()?;
     // Older crates were published without explicit `[[example]]` entries;
-    // cargo finds those on disk, and so does `complete_from_path`.
-    let cargo_toml = source_dir.join("Cargo.toml");
-    let manifest = spawn_blocking(move || {
-        manifest
-            .complete_from_path(&cargo_toml)
-            .context("discovering crate targets")?;
-        anyhow::Ok(manifest)
-    })
-    .await
-    .map_err(anyhow::Error::from)??;
+    // cargo finds those in `examples/`, and so does completing the manifest.
+    manifest
+        .complete_from_abstract_filesystem(&source)
+        .context("discovering crate targets")?;
+
+    let products: Vec<_> = manifest
+        .example
+        .into_iter()
+        .filter_map(|product| {
+            let path = PathBuf::from(product.path?.trim_start_matches("./"));
+            Some((product.name?, path, product.required_features))
+        })
+        .collect();
+    // The example's directory too, for multi-file examples and shared modules.
+    let unpack: BTreeSet<PathBuf> = products
+        .iter()
+        .flat_map(|(_, path, _)| [Some(path.as_path()), path.parent()])
+        .flatten()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .collect();
+    let root = source.unpack(&unpack)?.to_owned();
 
     let mut examples = Vec::new();
-    for product in manifest.example {
-        let Some(rel_path) = product.path else {
-            continue;
-        };
-        let Some(name) = product.name else { continue };
-        let abs_path = source_dir.join(&rel_path);
+    for (name, rel_path, required_features) in products {
+        let abs_path = root.join(&rel_path);
         let content = if include_content {
-            Some(fs::read_to_string(&abs_path).await?)
+            Some(std::fs::read_to_string(&abs_path)?)
         } else {
             None
         };
         examples.push(Example {
             name,
             path: abs_path.to_string_lossy().into_owned(),
-            required_features: product.required_features,
+            required_features,
             content,
         });
     }
@@ -84,10 +99,10 @@ mod tests {
     async fn test_axum_examples() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 8, 9);
-        let fixture = crate::test_utils::fixture("axum-0.8.9.crate")?;
+        let fixture = crate::test_utils::fixture("axum-0.8.9.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/axum/axum-0.8.9.crate")
+            .mock("GET", "/crates/axum/axum-0.8.9.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();
@@ -106,10 +121,10 @@ mod tests {
     async fn test_itertools_examples() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 14, 0);
-        let fixture = crate::test_utils::fixture("itertools-0.14.0.crate")?;
+        let fixture = crate::test_utils::fixture("itertools-0.14.0.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/itertools/itertools-0.14.0.crate")
+            .mock("GET", "/crates/itertools/itertools-0.14.0.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();
@@ -135,22 +150,54 @@ mod tests {
 
     #[tokio::test]
     async fn discovers_examples_not_listed_in_the_manifest() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"old\"\nversion = \"0.1.0\"\n",
-        )?;
-        std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(root.join("src/lib.rs"), "")?;
-        std::fs::create_dir_all(root.join("examples"))?;
-        std::fs::write(root.join("examples/demo.rs"), "fn main() {}")?;
+        use std::io::Write as _;
+        use zip::{ZipWriter, write::SimpleFileOptions};
 
-        let examples = examples_in(root, true).await?;
+        let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"old\"\nversion = \"0.1.0\"\n",
+            ),
+            ("src/lib.rs", ""),
+            ("examples/demo.rs", "mod util;\nfn main() {}"),
+            ("examples/util.rs", "pub fn help() {}"),
+            ("examples/../../escape.rs", "outside"),
+        ] {
+            zip.start_file(name, options)?;
+            zip.write_all(content.as_bytes())?;
+        }
+        let body = zip.finish()?.into_inner();
 
-        assert_eq!(examples.len(), 1);
-        assert_eq!(examples[0].name, "demo");
-        assert_eq!(examples[0].content.as_deref(), Some("fn main() {}"));
+        let mut env = test_env().await?;
+        let _mock = env
+            .server
+            .mock("GET", "/crates/old/old-0.1.0.zip")
+            .with_body(body)
+            .create();
+
+        let examples =
+            find_examples(env.context(), "old", &semver::Version::new(0, 1, 0), true).await?;
+
+        let names: Vec<&str> = examples.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["demo", "util"]);
+        assert_eq!(
+            examples[0].content.as_deref(),
+            Some("mod util;\nfn main() {}")
+        );
+        assert!(Path::new(&examples[0].path).is_file());
+        let unpacked = Path::new(&examples[0].path)
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        assert!(
+            !unpacked.join("Cargo.toml").exists(),
+            "only examples are unpacked"
+        );
+        assert!(!unpacked.parent().unwrap().join("escape.rs").exists());
         Ok(())
     }
 }

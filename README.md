@@ -159,7 +159,9 @@ download again; only `_logs/` is skipped.
 | Linux | `~/.cache/docs-rs-mcp/` |
 | Windows | `%LOCALAPPDATA%\docs-rs-mcp\` |
 
-- Rustdoc JSON and crate source archives live under the cache root.
+- Rustdoc JSON and crate source zips live under the cache root. Source files
+  are read from the zip; only crate examples are unpacked, so their paths can
+  be read.
 - Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)
   once a week, since docs.rs rebuilds docs of existing releases.
 - Logs land in `_logs/` as daily-rolled JSON files, one per process
@@ -213,7 +215,7 @@ just test     # cargo nextest
 
 CI runs the same recipes.
 
-Tests use checked-in fixtures (`.crate` files, and rustdoc JSON in formats 54,
+Tests use checked-in fixtures (crate source zips, and rustdoc JSON in formats 54,
 56 and 61) and a mockito-backed test server, so they run offline. The tests
 parse the older fixtures too: if a `rustdoc-types` update adds a required field
 that breaks them, extend the compatibility shim in `src/client/get_docs.rs`.

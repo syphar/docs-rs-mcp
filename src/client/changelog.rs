@@ -1,7 +1,6 @@
 use crate::{client::get_source::fetch_source, context::Context, errors::Error};
 use anyhow::{Context as _, Result};
 use serde::Serialize;
-use tokio::fs;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Changelog {
@@ -38,22 +37,19 @@ pub(crate) async fn changelog(
     version: &semver::Version,
     section_version: Option<&str>,
 ) -> Result<Changelog, Error> {
-    let source_dir = fetch_source(context, krate, version).await?;
+    let mut source = fetch_source(context, krate, version).await?;
 
-    let mut filename = None;
+    let mut found = None;
     for candidate in CANDIDATES {
-        let candidate = source_dir.join(candidate);
-        if fs::try_exists(&candidate).await? {
-            filename = Some(candidate);
+        if let Some(bytes) = source.read(candidate)? {
+            found = Some((candidate, bytes));
             break;
         }
     }
-
-    let Some(filename) = filename else {
+    let Some((filename, bytes)) = found else {
         return Err(Error::MissingSourceFile(CANDIDATES.join(",")));
     };
 
-    let bytes = fs::read(&filename).await?;
     let text = String::from_utf8_lossy(&bytes);
 
     let entries = parse_changelog::parse(&text).context("error parsing changelog")?;
@@ -70,7 +66,7 @@ pub(crate) async fn changelog(
     };
 
     Ok(Changelog {
-        source_file: filename.display().to_string(),
+        source_file: filename.to_string(),
         releases: filtered
             .into_iter()
             .map(|cl| Release {
@@ -91,16 +87,16 @@ mod tests {
     async fn test_axum_changelog() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 8, 9);
-        let fixture = crate::test_utils::fixture("axum-0.8.9.crate")?;
+        let fixture = crate::test_utils::fixture("axum-0.8.9.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/axum/axum-0.8.9.crate")
+            .mock("GET", "/crates/axum/axum-0.8.9.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();
 
         let cl = changelog(env.context(), "axum", &version, None).await?;
-        assert!(cl.source_file.ends_with("/CHANGELOG.md"));
+        assert_eq!(cl.source_file, "CHANGELOG.md");
 
         assert_eq!(cl.releases.len(), 90);
         assert!(
@@ -115,16 +111,16 @@ mod tests {
     async fn test_axum_changelog_single() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 8, 9);
-        let fixture = crate::test_utils::fixture("axum-0.8.9.crate")?;
+        let fixture = crate::test_utils::fixture("axum-0.8.9.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/axum/axum-0.8.9.crate")
+            .mock("GET", "/crates/axum/axum-0.8.9.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();
 
         let cl = changelog(env.context(), "axum", &version, Some("0.8.8")).await?;
-        assert!(cl.source_file.ends_with("/CHANGELOG.md"));
+        assert_eq!(cl.source_file, "CHANGELOG.md");
 
         assert_eq!(cl.releases.len(), 1);
 
@@ -137,10 +133,10 @@ mod tests {
     async fn test_axum_changelog_unknown() -> Result<()> {
         let mut env = test_env().await?;
         let version = semver::Version::new(0, 8, 9);
-        let fixture = crate::test_utils::fixture("axum-0.8.9.crate")?;
+        let fixture = crate::test_utils::fixture("axum-0.8.9.zip")?;
         let _mock = env
             .server
-            .mock("GET", "/crates/axum/axum-0.8.9.crate")
+            .mock("GET", "/crates/axum/axum-0.8.9.zip")
             .with_status(200)
             .with_body_from_file(&fixture)
             .create();

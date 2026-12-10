@@ -100,6 +100,14 @@ impl From<reqwest::Error> for Error {
     }
 }
 
+impl From<zip::result::ZipError> for Error {
+    fn from(err: zip::result::ZipError) -> Self {
+        anyhow::Error::from(err)
+            .context("reading crate source zip")
+            .into()
+    }
+}
+
 impl From<io::Error> for Error {
     fn from(err: io::Error) -> Self {
         Self::Io(Arc::new(err))
