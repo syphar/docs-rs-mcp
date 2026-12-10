@@ -23,6 +23,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::Duration,
 };
 use tokio::{fs::File, io::AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
@@ -32,6 +33,10 @@ const APP_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PK
 pub(crate) static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .user_agent(APP_USER_AGENT)
+        // No total timeout: large rustdoc JSON downloads can take a while on
+        // slow links. A stalled connection still fails instead of hanging.
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
         .build()
         .expect("can't create request client & connection pool")
 });
