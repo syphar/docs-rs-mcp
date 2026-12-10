@@ -26,14 +26,25 @@ pub(crate) struct Match {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Reexport {
-    /// Crate where the original item is defined. `None` if it lives in the
-    /// same crate as the rustdoc JSON being searched.
+    /// Package name of the crate where the original item is defined, as
+    /// docs.rs and crates.io know it. `None` if it lives in the same crate as
+    /// the rustdoc JSON being searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_crate: Option<String>,
     /// Version of the source crate, parsed from its `html_root_url` if it
     /// looks like a docs.rs URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_version: Option<String>,
+}
+
+impl Reexport {
+    pub(crate) fn from_external(ext: Option<&rustdoc_types::ExternalCrate>) -> Self {
+        let (source_crate, source_version) = ext.map(external_source).unzip();
+        Self {
+            source_crate,
+            source_version: source_version.flatten(),
+        }
+    }
 }
 
 pub(crate) fn search(
@@ -394,12 +405,7 @@ fn emit_external_reexport(
         path,
         kind,
         aliases: Vec::new(),
-        reexport: Some(Reexport {
-            source_crate: ext.map(|e| e.name.clone()),
-            source_version: ext
-                .and_then(|e| e.html_root_url.as_deref())
-                .and_then(parse_version_from_docs_rs_url),
-        }),
+        reexport: Some(Reexport::from_external(ext)),
     });
 }
 
@@ -414,8 +420,8 @@ pub(crate) struct UnexpandedExternalGlob {
     /// Path of the module the glob sits in (e.g. `"axum::extract"` for
     /// `pub use axum_core::*;` written inside `axum::extract`).
     pub(crate) prefix: String,
-    /// Source crate the glob pulls from, in Rust identifier form (underscored).
-    /// For docs.rs lookups, replace `_` with `-`.
+    /// Package name of the crate the glob pulls from, as docs.rs and
+    /// crates.io know it.
     pub(crate) source_crate: String,
     /// Version of `source_crate`, parsed from its `html_root_url`. `None` for
     /// stdlib, path/git deps, or unusual root URLs — use `resolve_version` then.
@@ -468,13 +474,11 @@ pub(crate) fn unexpanded_external_globs(
                 .and_then(|p| module_paths.get(p))
                 .cloned()
                 .unwrap_or_default();
+            let (source_crate, source_version) = external_source(ext);
             Some(UnexpandedExternalGlob {
                 prefix,
-                source_crate: ext.name.clone(),
-                source_version: ext
-                    .html_root_url
-                    .as_deref()
-                    .and_then(parse_version_from_docs_rs_url),
+                source_crate,
+                source_version,
             })
         })
         .collect();
@@ -518,22 +522,24 @@ pub(crate) fn reexport_info(docs: &rustdoc_types::Crate, target: &rustdoc_types:
             source_version: None,
         };
     }
-    let ext = docs.external_crates.get(&target.crate_id);
-    Reexport {
-        source_crate: ext.map(|e| e.name.clone()),
-        source_version: ext
-            .and_then(|e| e.html_root_url.as_deref())
-            .and_then(parse_version_from_docs_rs_url),
-    }
+    Reexport::from_external(docs.external_crates.get(&target.crate_id))
 }
 
-pub(crate) fn parse_version_from_docs_rs_url(url: &str) -> Option<String> {
-    // Expected shape: https://docs.rs/<crate>/<version>/<crate>/
-    let rest = url.strip_prefix("https://docs.rs/")?;
-    let mut parts = rest.split('/');
-    parts.next()?; // crate
-    let version = parts.next()?;
-    (!version.is_empty()).then(|| version.to_string())
+/// Package name and version of an external crate, for docs.rs lookups. Both
+/// come from its `html_root_url` (`https://docs.rs/<package>/<version>/...`).
+/// Without one, the name falls back to the crate's Rust identifier, which is
+/// wrong for packages with dashes (`rmcp_macros` vs `rmcp-macros`).
+pub(crate) fn external_source(ext: &rustdoc_types::ExternalCrate) -> (String, Option<String>) {
+    let parsed = ext.html_root_url.as_deref().and_then(|url| {
+        let mut parts = url.strip_prefix("https://docs.rs/")?.split('/');
+        let name = parts.next().filter(|name| !name.is_empty())?;
+        let version = parts.next().filter(|version| !version.is_empty())?;
+        Some((name.to_string(), version.to_string()))
+    });
+    match parsed {
+        Some((name, version)) => (name, Some(version)),
+        None => (ext.name.clone(), None),
+    }
 }
 
 #[cfg(test)]
@@ -674,5 +680,36 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn external_source_uses_the_package_name_from_docs_rs() {
+        let ext = |name: &str, url: Option<&str>| rustdoc_types::ExternalCrate {
+            name: name.to_string(),
+            html_root_url: url.map(str::to_string),
+            path: Default::default(),
+        };
+        assert_eq!(
+            external_source(&ext(
+                "rmcp_macros",
+                Some("https://docs.rs/rmcp-macros/3.12.1/x86_64-unknown-linux-gnu/")
+            )),
+            ("rmcp-macros".to_string(), Some("3.12.1".to_string()))
+        );
+        assert_eq!(
+            external_source(&ext(
+                "serde_json",
+                Some("https://docs.rs/serde_json/1.0.154/")
+            )),
+            ("serde_json".to_string(), Some("1.0.154".to_string()))
+        );
+        assert_eq!(
+            external_source(&ext("core", Some("https://doc.rust-lang.org/nightly/"))),
+            ("core".to_string(), None)
+        );
+        assert_eq!(
+            external_source(&ext("local", None)),
+            ("local".to_string(), None)
+        );
     }
 }

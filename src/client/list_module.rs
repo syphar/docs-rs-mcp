@@ -1,7 +1,6 @@
 use crate::{
     client::search_items::{
-        Reexport, UnexpandedExternalGlob, parse_version_from_docs_rs_url, reexport_info,
-        resolve_through_uses,
+        Reexport, UnexpandedExternalGlob, external_source, reexport_info, resolve_through_uses,
     },
     types::rustdoc_types::ItemKind,
 };
@@ -104,12 +103,7 @@ fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) ->
                         kind: summary.kind.into(),
                         summary: None, // no Item available for cross-crate
                         deprecated: false,
-                        reexport: Some(Reexport {
-                            source_crate: ext.map(|e| e.name.clone()),
-                            source_version: ext
-                                .and_then(|e| e.html_root_url.as_deref())
-                                .and_then(parse_version_from_docs_rs_url),
-                        }),
+                        reexport: Some(Reexport::from_external(ext)),
                     })
                 }
             }
@@ -162,13 +156,11 @@ fn external_globs_in(
             }
             let summary = docs.paths.get(&target_id)?;
             let ext = docs.external_crates.get(&summary.crate_id)?;
+            let (source_crate, source_version) = external_source(ext);
             Some(UnexpandedExternalGlob {
                 prefix: prefix.to_string(),
-                source_crate: ext.name.clone(),
-                source_version: ext
-                    .html_root_url
-                    .as_deref()
-                    .and_then(parse_version_from_docs_rs_url),
+                source_crate,
+                source_version,
             })
         })
         .collect()
@@ -235,13 +227,13 @@ mod tests {
         let rx = router.reexport.as_ref().expect("Router is a re-export");
         assert!(rx.source_crate.is_none(), "internal: source_crate is None");
 
-        // External re-export from axum_core.
+        // External re-export from axum_core; source_crate is the docs.rs package name.
         let request_ext = by_name("RequestExt", ItemKind::Trait);
         let rx = request_ext
             .reexport
             .as_ref()
             .expect("RequestExt is a re-export");
-        assert_eq!(rx.source_crate.as_deref(), Some("axum_core"));
+        assert_eq!(rx.source_crate.as_deref(), Some("axum-core"));
 
         // Direct child module — defined here, not re-exported.
         let extract = by_name("extract", ItemKind::Module);
