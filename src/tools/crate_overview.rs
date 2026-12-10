@@ -39,7 +39,12 @@ struct CrateOverviewResult {
     public_modules: Vec<list_module::Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     readme: Option<readme::Readme>,
+    /// Set when `readme.content` was cut to [`README_CHARS`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    readme_truncated: bool,
 }
+
+const README_CHARS: usize = 4_000;
 
 pub(crate) async fn handle(
     context: &Context,
@@ -52,9 +57,13 @@ pub(crate) async fn handle(
         inspect_feature_flags::inspect_feature_flags(context, &args.krate, args.version.as_ref()),
         manifest_dependencies::manifest_dependencies(context, &args.krate, args.version.as_ref()),
     )?;
+    let mut readme_truncated = false;
     let readme = match readme::readme(context, &args.krate, args.version.as_ref()).await {
         Ok(readme) => readme.map(|mut readme| {
-            readme.content = readme.content.chars().take(4_000).collect();
+            if let Some((cut, _)) = readme.content.char_indices().nth(README_CHARS) {
+                readme.content.truncate(cut);
+                readme_truncated = true;
+            }
             readme
         }),
         Err(error)
@@ -89,5 +98,6 @@ pub(crate) async fn handle(
             .filter(|entry| entry.kind == crate::types::rustdoc_types::ItemKind::Module)
             .collect(),
         readme,
+        readme_truncated,
     })
 }

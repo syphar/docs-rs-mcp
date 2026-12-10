@@ -3,7 +3,7 @@ Prefer this for broad questions such as “what does this crate provide?” befo
 into individual API items.
 
 Returns target-resolution metadata, package metadata, default features, unconditional
-direct runtime dependencies, public root modules, and up to 4,000 README characters.
-The README may be absent. Follow with `search_items`, `list_module`, `get_item`, or
+direct runtime dependencies, public root modules, and up to 4,000 README characters
+(`readme_truncated` is set when cut; call `readme` for all of it). The README may be absent. Follow with `search_items`, `list_module`, `get_item`, or
 `list_methods` for API details. Rustdoc-unavailable and source-fetch failures are
 reported as errors.

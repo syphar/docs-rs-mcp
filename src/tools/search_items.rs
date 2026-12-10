@@ -78,6 +78,9 @@ struct SearchItemsResult {
     #[serde(flatten)]
     target: TargetResolution,
     items: Vec<search_items::Match>,
+    /// Number of matches before `limit` was applied, so callers can tell
+    /// whether `items` is complete.
+    total_matches: usize,
     /// Glob re-exports (`pub use ...::*`) that pull from external crates
     /// the server didn't expand. To enumerate items reachable through these
     /// globs, call `search_items` again against `source_crate` /
@@ -105,12 +108,15 @@ pub(crate) async fn handle(
     let target = args.target.as_deref().unwrap_or(HOST_TARGET);
     let docs = get_docs(context, &args.krate, args.version.as_ref(), Some(target)).await?;
 
-    let items = search_items::search(&docs, args.query.as_deref(), args.kind, Some(args.limit));
+    let mut items = search_items::search(&docs, args.query.as_deref(), args.kind);
+    let total_matches = items.len();
+    items.truncate(args.limit);
     let unexpanded_external_globs = search_items::unexpanded_external_globs(&docs);
 
     render_response(SearchItemsResult {
         target: docs.target_resolution(),
         items,
+        total_matches,
         unexpanded_external_globs,
     })
 }

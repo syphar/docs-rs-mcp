@@ -40,7 +40,6 @@ pub(crate) fn search(
     docs: &rustdoc_types::Crate,
     query: Option<&str>,
     kind_filter: Option<ItemKind>,
-    limit: Option<usize>,
 ) -> Vec<Match> {
     let query_lower = query.map(|q| q.to_lowercase());
     let member_paths = member_paths(docs);
@@ -109,10 +108,6 @@ pub(crate) fn search(
             .then_with(|| left.kind.cmp(&right.kind))
             .then_with(|| left.id.cmp(&right.id))
     });
-
-    if let Some(limit) = limit {
-        matches.truncate(limit);
-    }
 
     matches
 }
@@ -553,7 +548,8 @@ mod tests {
         use crate::client::get_item::{Verbosity, get_item};
 
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
-        let matches = search(&docs, Some("route"), None, Some(50));
+        let mut matches = search(&docs, Some("route"), None);
+        matches.truncate(50);
 
         assert_eq!(matches[0].name, "route");
         assert!(
@@ -577,7 +573,7 @@ mod tests {
     async fn test_list_modules() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
-        let results = search(&docs, None, Some(ItemKind::Module), None);
+        let results = search(&docs, None, Some(ItemKind::Module));
 
         assert!(results.iter().all(|m| m.kind == ItemKind::Module));
 
@@ -619,7 +615,7 @@ mod tests {
     async fn test_list_modules_filtered() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
-        let results = search(&docs, Some("extract"), Some(ItemKind::Module), None);
+        let results = search(&docs, Some("extract"), Some(ItemKind::Module));
 
         assert!(results.iter().all(|m| m.kind == ItemKind::Module));
 
@@ -644,7 +640,7 @@ mod tests {
     async fn test_list_traits() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
-        let results = search(&docs, None, Some(ItemKind::Trait), None);
+        let results = search(&docs, None, Some(ItemKind::Trait));
 
         assert!(results.iter().all(|m| m.kind == ItemKind::Trait));
 
