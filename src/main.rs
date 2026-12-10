@@ -110,8 +110,7 @@ async fn main() -> Result<()> {
         return cli::skill(install);
     }
 
-    let config: Config = Figment::new()
-        .merge(Serialized::defaults(cli.config))
+    let config: Config = Figment::from(Serialized::defaults(Config::default()))
         .merge(Toml::file(&config_file))
         .extract()?;
 

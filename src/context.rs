@@ -3,7 +3,6 @@ use crate::{
     client::{get_docs::LoadedDocs, status::Status},
 };
 use anyhow::Result;
-use clap::Args;
 use directories::BaseDirs;
 use moka::future::Cache;
 use reqwest::Url;
@@ -54,27 +53,26 @@ impl Context {
     }
 }
 
-/// Global command-line options. Every option is optional so that an unset flag
-/// falls through to the config file, the environment, or the built-in default
-/// (in that order of precedence). The flag names line up 1:1 with the
-/// [`Config`] fields so clap's output can be merged straight into figment.
-#[derive(Clone, Args, Serialize, Deserialize)]
+/// Settings from the config file, falling back to the defaults below.
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
     /// Directory for cached rustdoc JSON and manifests.
-    #[arg(
-        long,
-        value_name = "DIR",
-        default_value_os_t = BaseDirs::new().expect("can't find base dirs").cache_dir().join(APP_NAME)
-    )]
     pub(crate) cache_dir: PathBuf,
-
     /// Directory for rolling log files.
-    #[arg(
-        long,
-        value_name = "DIR",
-        default_value_os_t = BaseDirs::new().expect("can't find base dirs").cache_dir().join(APP_NAME).join("_logs"),
-    )]
     pub(crate) log_dir: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let cache_dir = BaseDirs::new()
+            .expect("can't find base dirs")
+            .cache_dir()
+            .join(APP_NAME);
+        Self {
+            log_dir: cache_dir.join("_logs"),
+            cache_dir,
+        }
+    }
 }
 
 impl fmt::Debug for Config {

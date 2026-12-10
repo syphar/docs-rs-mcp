@@ -1,6 +1,6 @@
 use crate::{
     APP_NAME,
-    context::{Config, Context},
+    context::Context,
     tools::{
         changelog::{self, ChangelogArgs},
         crate_metadata::{self, CrateMetadataArgs},
@@ -31,8 +31,6 @@ pub(crate) const SKILL: &str = include_str!("../skills/docs-rs-mcp/SKILL.md");
 #[derive(Parser)]
 #[command(name = APP_NAME, version, about)]
 pub(crate) struct Cli {
-    #[command(flatten)]
-    pub(crate) config: Config,
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }
