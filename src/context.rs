@@ -8,7 +8,7 @@ use moka::future::Cache;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
-use tokio::{fs, sync::OnceCell};
+use tokio::fs;
 
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) struct DocsKey {
@@ -35,10 +35,9 @@ pub(crate) struct Context {
     pub(crate) resolver_cache: Cache<ResolverKey, Status>,
     pub(crate) rustdoc_json_cache: Cache<DocsKey, Arc<LoadedDocs>>,
     pub(crate) cargo_manifest_cache: Cache<DocsKey, Arc<cargo_manifest::Manifest>>,
-    /// The crates.io index, located in cargo's cache (`$CARGO_HOME`).
-    pub(crate) crates_io_index: crates_index::SparseIndex,
-    /// The index's `config.json`, loaded once on the first crate download.
-    pub(crate) index_config: OnceCell<crates_index::IndexConfig>,
+    /// Base URL crate sources are downloaded from. Only tests point it
+    /// elsewhere.
+    pub(crate) static_crates_io: Url,
 }
 
 impl Context {
@@ -56,8 +55,7 @@ impl Context {
                 .time_to_idle(RUSTDOC_CACHE_IDLE)
                 .build(),
             cargo_manifest_cache: Cache::builder().build(),
-            crates_io_index: crates_index::SparseIndex::new_cargo_default()?,
-            index_config: OnceCell::new(),
+            static_crates_io: Url::parse("https://static.crates.io").expect("valid url"),
             docs_rs_server: Url::parse("https://docs.rs").expect("valid url"),
             config,
         })

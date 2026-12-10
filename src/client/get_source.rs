@@ -1,5 +1,5 @@
 use crate::{
-    client::{CLIENT, dir_for_crate, download},
+    client::{dir_for_crate, download},
     context::{Context, DocsKey},
     errors::Error,
 };
@@ -14,36 +14,6 @@ use std::{
 use tokio::fs;
 use tracing::{debug, instrument};
 use zip::{ZipArchive, result::ZipError};
-
-/// The crates.io index config: cargo's cached copy if there is one, otherwise
-/// fetched from the index. Not written to cargo's cache.
-async fn index_config(context: &Context) -> Result<crates_index::IndexConfig, Error> {
-    if let Ok(config) = context.crates_io_index.index_config() {
-        return Ok(config);
-    }
-    let request = context
-        .crates_io_index
-        .make_config_request()
-        .map_err(anyhow::Error::from)?
-        .body(())
-        .map_err(anyhow::Error::from)?;
-    debug!(url = %request.uri(), "fetching index config");
-    // Only the URL is used: the request's headers ask for gzip, which our
-    // client doesn't decode.
-    let response = CLIENT
-        .get(request.uri().to_string())
-        .send()
-        .await?
-        .error_for_status()?;
-    let response = http::Response::builder()
-        .status(response.status().as_u16())
-        .body(response.bytes().await?.to_vec())
-        .map_err(anyhow::Error::from)?;
-    Ok(context
-        .crates_io_index
-        .parse_config_response(response, false)
-        .map_err(anyhow::Error::from)?)
-}
 
 /// Download the release's source zip into the cache, unless it's there.
 #[instrument(skip(context))]
@@ -62,21 +32,12 @@ async fn fetch_zip(
     }
 
     fs::create_dir_all(&target_dir).await?;
-    let index_config = context
-        .index_config
-        .get_or_try_init(|| index_config(context))
-        .await?;
-    // shortcut: crates.io serves every release as a zip next to its `.crate`
-    // (`{dl}/{name}/{name}-{version}.zip`), which can be read without
-    // unpacking. The index's `dl` only describes the `.crate`, and other
-    // registries may have no zip; upgrade if we ever support them.
-    if index_config.dl.contains('{') {
-        return Err(anyhow::anyhow!("unsupported download template {}", index_config.dl).into());
-    }
-    let dl = index_config.dl.trim_end_matches('/');
-    let url = format!("{dl}/{krate}/{krate}-{version}.zip")
-        .parse()
-        .context("invalid download url")?;
+    // crates.io serves every release as a zip next to its `.crate`, which
+    // can be read without unpacking.
+    let url = context
+        .static_crates_io
+        .join(&format!("/crates/{krate}/{krate}-{version}.zip"))
+        .context("can't build download url")?;
 
     debug!(%url, target_path=%target_path.display(), "downloading crate source");
     download(url, &target_path, None).await?;

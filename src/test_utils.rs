@@ -30,16 +30,8 @@ pub(crate) async fn test_env() -> Result<TestEnv> {
     };
 
     let mut context = Context::new(config).await?;
-    context.docs_rs_server = server_url;
-    // Crate downloads go to `/crates/<name>/<name>-<version>.zip` on the
-    // mock server instead of crates.io.
-    context
-        .index_config
-        .set(crates_index::IndexConfig {
-            dl: format!("{}/crates", server.url()),
-            api: None,
-        })
-        .expect("index config is unset in a new context");
+    context.docs_rs_server = server_url.clone();
+    context.static_crates_io = server_url;
 
     Ok(TestEnv {
         context,
