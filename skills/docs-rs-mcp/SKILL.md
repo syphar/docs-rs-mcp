@@ -9,6 +9,9 @@ description: "The primary source for Rust crate documentation. Use it whenever a
 stderr with a non-zero exit code. Run `docs-rs-mcp --help` for the commands
 and `docs-rs-mcp <command> --help` for their arguments.
 
+If the `docs-rs-mcp` command isn't available but the docs-rs-mcp MCP tools
+are, use those instead: same backend, same output. Don't call both.
+
 ## Workflow
 
 1. Get an exact version. Use the one in `Cargo.lock` when the crate is a
