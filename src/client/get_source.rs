@@ -87,6 +87,19 @@ impl Source {
         Ok(Some(content))
     }
 
+    /// The first of `candidates` that the crate has, and its contents.
+    pub(crate) fn read_first<'a>(
+        &mut self,
+        candidates: &[&'a str],
+    ) -> Result<(&'a str, Vec<u8>), Error> {
+        for candidate in candidates {
+            if let Some(content) = self.read(candidate)? {
+                return Ok((candidate, content));
+            }
+        }
+        Err(Error::MissingSourceFile(candidates.join(",")))
+    }
+
     /// The crate's `Cargo.toml`, as published (cargo normalizes it).
     pub(crate) fn manifest(&mut self) -> Result<cargo_manifest::Manifest, Error> {
         const CARGO_TOML: &str = "Cargo.toml";

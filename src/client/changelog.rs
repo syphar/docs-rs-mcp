@@ -39,16 +39,7 @@ pub(crate) async fn changelog(
 ) -> Result<Changelog, Error> {
     let mut source = fetch_source(context, krate, version).await?;
 
-    let mut found = None;
-    for candidate in CANDIDATES {
-        if let Some(bytes) = source.read(candidate)? {
-            found = Some((candidate, bytes));
-            break;
-        }
-    }
-    let Some((filename, bytes)) = found else {
-        return Err(Error::MissingSourceFile(CANDIDATES.join(",")));
-    };
+    let (filename, bytes) = source.read_first(CANDIDATES)?;
 
     let text = String::from_utf8_lossy(&bytes);
 

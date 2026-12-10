@@ -19,26 +19,24 @@ pub(crate) struct Readme {
 
 const DEFAULT_README_CANDIDATES: &[&str] = &["README.md", "README.txt", "README"];
 
-/// Path of the README: the one `package.readme` names, or the first default
-/// name that exists.
-fn readme_path(source: &mut Source) -> Result<String, Error> {
+/// Path and contents of the README: the one `package.readme` names, or the
+/// first default name that exists.
+fn read_readme(source: &mut Source) -> Result<(String, Vec<u8>), Error> {
     let manifest = source.manifest()?;
     let named = manifest.package.as_ref().and_then(|pkg| local(&pkg.readme));
     match named {
-        Some(cargo_manifest::StringOrBool::String(path)) => Ok(path),
+        Some(cargo_manifest::StringOrBool::String(path)) => {
+            let content = source
+                .read(&path)?
+                .ok_or_else(|| Error::MissingSourceFile(path.clone()))?;
+            Ok((path, content))
+        }
         Some(cargo_manifest::StringOrBool::Bool(false)) => Err(Error::MissingSourceFile(
             "readme disabled in crate".to_string(),
         )),
-        Some(cargo_manifest::StringOrBool::Bool(true)) | None => {
-            for candidate in DEFAULT_README_CANDIDATES {
-                if source.read(candidate)?.is_some() {
-                    return Ok(candidate.to_string());
-                }
-            }
-            Err(Error::MissingSourceFile(
-                DEFAULT_README_CANDIDATES.join(","),
-            ))
-        }
+        Some(cargo_manifest::StringOrBool::Bool(true)) | None => source
+            .read_first(DEFAULT_README_CANDIDATES)
+            .map(|(path, content)| (path.to_string(), content)),
     }
 }
 
@@ -48,10 +46,7 @@ pub(crate) async fn readme(
     version: &semver::Version,
 ) -> Result<Readme, Error> {
     let mut source = fetch_source(context, krate, version).await?;
-    let path = readme_path(&mut source)?;
-    let bytes = source
-        .read(&path)?
-        .ok_or_else(|| Error::MissingSourceFile(path.clone()))?;
+    let (path, bytes) = read_readme(&mut source)?;
 
     Ok(Readme {
         content: String::from_utf8_lossy(&bytes).into_owned(),
