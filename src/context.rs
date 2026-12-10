@@ -20,6 +20,12 @@ pub(crate) struct DocsKey {
 /// How long version resolution results are cached in memory.
 const RESOLVER_CACHE_TTL: Duration = Duration::from_secs(3600);
 
+/// Parsed rustdoc JSON is large (aws-sdk-ec2: ~340k items, ~4 GB), so the
+/// cache is bounded by item count, roughly one huge crate or many small ones.
+const RUSTDOC_CACHE_MAX_ITEMS: u64 = 400_000;
+/// Unused parsed docs are dropped after this long.
+const RUSTDOC_CACHE_IDLE: Duration = Duration::from_secs(30 * 60);
+
 pub(crate) struct Context {
     config: Config,
     /// Base URL of docs.rs. Only tests point it elsewhere.
@@ -40,7 +46,13 @@ impl Context {
 
         Ok(Self {
             resolver_cache: Cache::builder().time_to_live(RESOLVER_CACHE_TTL).build(),
-            rustdoc_json_cache: Cache::builder().build(),
+            rustdoc_json_cache: Cache::builder()
+                .max_capacity(RUSTDOC_CACHE_MAX_ITEMS)
+                .weigher(|_, docs: &Arc<LoadedDocs>| {
+                    docs.index.len().try_into().unwrap_or(u32::MAX)
+                })
+                .time_to_idle(RUSTDOC_CACHE_IDLE)
+                .build(),
             cargo_manifest_cache: Cache::builder().build(),
             crates_io_index: crates_index::SparseIndex::new_cargo_default()?,
             index_config: OnceCell::new(),
