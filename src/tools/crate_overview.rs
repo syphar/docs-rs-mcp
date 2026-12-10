@@ -1,8 +1,7 @@
-use crate::types::names::{CrateName, Target};
 use crate::{
     client::{
         crate_metadata::{self, CrateMetadata},
-        get_docs::{TargetResolution, get_docs},
+        get_docs::TargetResolution,
         inspect_feature_flags::{self, Feature},
         list_module,
         manifest_dependencies::{self, Dependency, DependencyKind},
@@ -10,24 +9,16 @@ use crate::{
     },
     context::Context,
     errors::Error,
-    tools::render_response,
-    types::semver::Version,
+    tools::{DocsArgs, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
 
-const HOST_TARGET: &str = env!("BUILD_TARGET");
-
 #[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct CrateOverviewArgs {
-    #[serde(alias = "name", alias = "crate")]
-    #[arg(value_name = "CRATE")]
-    pub(crate) krate: CrateName,
-    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
-    pub(crate) version: Version,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub(crate) target: Option<Target>,
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub(crate) docs: DocsArgs,
 }
 
 #[derive(Debug, Serialize)]
@@ -51,15 +42,22 @@ pub(crate) async fn handle(
     context: &Context,
     args: CrateOverviewArgs,
 ) -> Result<CallToolResult, McpError> {
-    let target = args.target.as_deref().unwrap_or(HOST_TARGET);
     let (docs, metadata, features, dependencies) = tokio::try_join!(
-        get_docs(context, &args.krate, args.version.as_ref(), Some(target)),
-        crate_metadata::crate_metadata(context, &args.krate, args.version.as_ref()),
-        inspect_feature_flags::inspect_feature_flags(context, &args.krate, args.version.as_ref()),
-        manifest_dependencies::manifest_dependencies(context, &args.krate, args.version.as_ref()),
+        args.docs.load(context),
+        crate_metadata::crate_metadata(context, &args.docs.krate, args.docs.version.as_ref()),
+        inspect_feature_flags::inspect_feature_flags(
+            context,
+            &args.docs.krate,
+            args.docs.version.as_ref()
+        ),
+        manifest_dependencies::manifest_dependencies(
+            context,
+            &args.docs.krate,
+            args.docs.version.as_ref()
+        ),
     )?;
     let mut readme_truncated = false;
-    let readme = match readme::readme(context, &args.krate, args.version.as_ref()).await {
+    let readme = match readme::readme(context, &args.docs.krate, args.docs.version.as_ref()).await {
         Ok(mut readme) => {
             if let Some((cut, _)) = readme.content.char_indices().nth(README_CHARS) {
                 readme.content.truncate(cut);

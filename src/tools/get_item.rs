@@ -1,29 +1,20 @@
-use crate::types::names::{CrateName, Target};
 use crate::{
     client::{
-        get_docs::{TargetResolution, get_docs},
+        get_docs::TargetResolution,
         get_item::{self, Verbosity},
     },
     context::Context,
     errors::Error,
-    tools::render_response,
-    types::semver::Version,
+    tools::{DocsArgs, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
 
-const HOST_TARGET: &str = env!("BUILD_TARGET");
-
 #[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct GetItemArgs {
-    /// Name of the crate on crates.io / docs.rs.
-    #[serde(alias = "name", alias = "crate")]
-    #[arg(value_name = "CRATE")]
-    pub(crate) krate: CrateName,
-    /// Exact crate version (e.g. "1.2.3"). Not a semver requirement — call
-    /// `resolve_version` first to turn a requirement into a concrete version.
-    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
-    pub(crate) version: Version,
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub(crate) docs: DocsArgs,
     /// Fully-qualified path of the item, including the crate name
     /// (e.g. `"axum::Router"` or `"axum::routing::Router"`). Re-export paths
     /// are accepted: `axum::Router` resolves to the canonical
@@ -37,12 +28,6 @@ pub(crate) struct GetItemArgs {
     #[serde(default)]
     #[arg(long, value_enum, default_value_t)]
     pub(crate) verbosity: Verbosity,
-    /// Target triple. Same semantics as `search_items.target`: defaults to
-    /// the host the server was compiled for; falls back to the crate's
-    /// docs.rs-default target on 404.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub(crate) target: Option<Target>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,19 +41,18 @@ struct GetItemResult {
     name = "tool.get_item",
     skip(context),
     fields(
-        krate = %args.krate,
-        version = %args.version.as_ref(),
+        krate = %args.docs.krate,
+        version = %args.docs.version.as_ref(),
         path = %args.path,
         verbosity = ?args.verbosity,
-        target = args.target.as_deref(),
+        target = args.docs.target.as_deref(),
     ),
 )]
 pub(crate) async fn handle(
     context: &Context,
     args: GetItemArgs,
 ) -> Result<CallToolResult, McpError> {
-    let target = args.target.as_deref().unwrap_or(HOST_TARGET);
-    let docs = get_docs(context, &args.krate, args.version.as_ref(), Some(target)).await?;
+    let docs = args.docs.load(context).await?;
 
     let path: Vec<&str> = args.path.split("::").collect();
 

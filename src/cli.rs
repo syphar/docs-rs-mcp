@@ -171,11 +171,11 @@ mod tests {
         let Some(Command::GetItem(args)) = cli.command else {
             panic!("expected get-item");
         };
-        assert_eq!(&*args.krate, "axum");
-        assert_eq!(args.version.to_string(), "0.8.4");
+        assert_eq!(&*args.docs.krate, "axum");
+        assert_eq!(args.docs.version.to_string(), "0.8.4");
         assert_eq!(args.path, "axum::Router");
         assert_eq!(args.verbosity, Verbosity::Signature);
-        assert_eq!(args.target, None);
+        assert_eq!(args.docs.target, None);
 
         let cli = Cli::try_parse_from([APP_NAME, "resolve-version", "axum", "latest"]).unwrap();
         let Some(Command::ResolveVersion(args)) = cli.command else {
