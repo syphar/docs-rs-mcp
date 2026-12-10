@@ -23,12 +23,5 @@ pub(crate) async fn handle(
     context: &Context,
     args: ReadmeArgs,
 ) -> Result<CallToolResult, McpError> {
-    let readme = readme::readme(context, &args.krate, args.version.as_ref())
-        .await
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?
-        .ok_or_else(|| {
-            McpError::resource_not_found("no README file found in this crate's source", None)
-        })?;
-
-    render_response(readme)
+    render_response(readme::readme(context, &args.krate, args.version.as_ref()).await?)
 }

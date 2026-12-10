@@ -60,17 +60,17 @@ pub(crate) async fn readme(
     context: &Context,
     krate: &str,
     version: &semver::Version,
-) -> Result<Option<Readme>> {
+) -> Result<Readme, Error> {
     let source_dir = fetch_source(context, krate, version).await?;
     let readme_path = manifest_readme(&source_dir).await?;
 
     let bytes = fs::read(&readme_path).await?;
     let content = String::from_utf8_lossy(&bytes).into_owned();
 
-    Ok(Some(Readme {
+    Ok(Readme {
         source_file: readme_path.display().to_string(),
         content,
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -90,9 +90,7 @@ mod tests {
             .with_body_from_file(&fixture)
             .create();
 
-        let readme = readme(env.context(), "axum", &version)
-            .await?
-            .expect("README present");
+        let readme = readme(env.context(), "axum", &version).await?;
 
         assert!(readme.source_file.ends_with("README.md"));
         assert!(readme.content.contains("axum"));

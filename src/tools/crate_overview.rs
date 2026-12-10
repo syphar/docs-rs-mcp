@@ -60,22 +60,15 @@ pub(crate) async fn handle(
     )?;
     let mut readme_truncated = false;
     let readme = match readme::readme(context, &args.krate, args.version.as_ref()).await {
-        Ok(readme) => readme.map(|mut readme| {
+        Ok(mut readme) => {
             if let Some((cut, _)) = readme.content.char_indices().nth(README_CHARS) {
                 readme.content.truncate(cut);
                 readme_truncated = true;
             }
-            readme
-        }),
-        Err(error)
-            if matches!(
-                error.downcast_ref::<Error>(),
-                Some(Error::MissingSourceFile(_))
-            ) =>
-        {
-            None
+            Some(readme)
         }
-        Err(error) => return Err(McpError::internal_error(error.to_string(), None)),
+        Err(Error::MissingSourceFile(_)) => None,
+        Err(error) => return Err(error.into()),
     };
     let listing = list_module::list_module(&docs, None)
         .ok_or_else(|| McpError::resource_not_found("crate root module not found", None))?;
