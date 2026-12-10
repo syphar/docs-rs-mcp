@@ -205,7 +205,12 @@ async fn main() -> Result<()> {
         }
         match result {
             Ok(result) => {
-                println!("{}", result.structured_content.unwrap_or_default());
+                // Print the text content blocks, i.e. what an MCP client shows the model.
+                for block in &result.content {
+                    if let Some(text) = block.as_text() {
+                        println!("{}", text.text);
+                    }
+                }
                 return Ok(());
             }
             Err(err) => {
