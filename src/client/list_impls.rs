@@ -1,4 +1,4 @@
-use crate::client::{get_item::resolve_item, render};
+use crate::client::{get_item::resolve_item, items::full_path, render};
 use rustdoc_types::{Id, ItemEnum};
 use serde::Serialize;
 
@@ -33,11 +33,7 @@ pub(crate) fn list_impls(docs: &rustdoc_types::Crate, type_path: &[&str]) -> Opt
             };
             let trait_ = imp.trait_.as_ref()?;
             Some(Impl {
-                trait_path: docs
-                    .paths
-                    .get(&trait_.id)
-                    .map(|summary| summary.path.join("::"))
-                    .unwrap_or_else(|| trait_.path.clone()),
+                trait_path: full_path(docs, trait_),
                 signature: render::impl_header(imp),
                 is_synthetic: imp.is_synthetic,
                 is_blanket: imp.blanket_impl.is_some(),

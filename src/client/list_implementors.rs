@@ -1,4 +1,4 @@
-use crate::client::{get_item::resolve_item, render};
+use crate::client::{get_item::resolve_item, items::full_path, render};
 use rustdoc_types::{ItemEnum, Type};
 use serde::Serialize;
 
@@ -43,12 +43,7 @@ pub(crate) fn list_implementors(
                 return None;
             };
             let type_path = match &imp.for_ {
-                Type::ResolvedPath(p) => Some(
-                    docs.paths
-                        .get(&p.id)
-                        .map(|summary| summary.path.join("::"))
-                        .unwrap_or_else(|| p.path.clone()),
-                ),
+                Type::ResolvedPath(p) => Some(full_path(docs, p)),
                 _ => None,
             };
             Some(Implementor {

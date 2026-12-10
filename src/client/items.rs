@@ -1,6 +1,6 @@
 //! Helpers shared by the rustdoc JSON queries.
 
-use rustdoc_types::ItemEnum;
+use rustdoc_types::{Id, ItemEnum};
 
 /// Follow `pub use` chains to the item they point at. `None` when the chain
 /// leaves this crate, or is longer than 32 links (a cycle).
@@ -38,4 +38,15 @@ pub(crate) fn summary_of(item: &rustdoc_types::Item) -> Option<String> {
         .trim()
         .to_string();
     (!summary.is_empty()).then_some(summary)
+}
+
+/// Canonical `krate::module::Item` path of an item in rustdoc's `paths`.
+pub(crate) fn path_of(docs: &rustdoc_types::Crate, id: &Id) -> Option<String> {
+    docs.paths.get(id).map(|summary| summary.path.join("::"))
+}
+
+/// Canonical path of a referenced type or trait, or the path as written when
+/// rustdoc doesn't know it.
+pub(crate) fn full_path(docs: &rustdoc_types::Crate, path: &rustdoc_types::Path) -> String {
+    path_of(docs, &path.id).unwrap_or_else(|| path.path.clone())
 }

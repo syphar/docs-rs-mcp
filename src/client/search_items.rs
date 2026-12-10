@@ -1,4 +1,7 @@
-use crate::{client::items::resolve_through_uses, types::rustdoc_types::ItemKind};
+use crate::{
+    client::items::{path_of, resolve_through_uses},
+    types::rustdoc_types::ItemKind,
+};
 use rustdoc_types::{Id, ItemEnum, Type};
 use serde::Serialize;
 use std::{
@@ -127,14 +130,15 @@ pub(crate) fn search(
 /// rustdoc leaves out of `paths`. `get_item` resolves the same form. Members
 /// of impls whose `Self` type has no path (e.g. `&mut T`) map to `None`.
 fn member_paths(docs: &rustdoc_types::Crate) -> HashMap<Id, Option<String>> {
-    let path_of = |id: &Id| docs.paths.get(id).map(|s| s.path.join("::"));
     let mut out = HashMap::new();
     for item in docs.index.values() {
         let (parent, members) = match &item.inner {
-            ItemEnum::Trait(t) => (path_of(&item.id), &t.items),
-            ItemEnum::Enum(e) => (path_of(&item.id), &e.variants),
+            ItemEnum::Trait(t) => (path_of(docs, &item.id), &t.items),
+            ItemEnum::Enum(e) => (path_of(docs, &item.id), &e.variants),
             ItemEnum::Impl(imp) => match &imp.for_ {
-                Type::ResolvedPath(p) if imp.blanket_impl.is_none() => (path_of(&p.id), &imp.items),
+                Type::ResolvedPath(p) if imp.blanket_impl.is_none() => {
+                    (path_of(docs, &p.id), &imp.items)
+                }
                 _ => (None, &imp.items),
             },
             _ => continue,
@@ -218,7 +222,7 @@ fn collect_reexports(
         .index
         .iter()
         .filter(|(_, item)| matches!(item.inner, ItemEnum::Module(_)))
-        .filter_map(|(id, _)| docs.paths.get(id).map(|s| (*id, s.path.join("::"))))
+        .filter_map(|(id, _)| Some((*id, path_of(docs, id)?)))
         .collect();
 
     // Parent module for each child Id, so we can find the path a `Use` sits in.
@@ -439,7 +443,7 @@ pub(crate) fn unexpanded_external_globs(
         .index
         .iter()
         .filter(|(_, item)| matches!(item.inner, ItemEnum::Module(_)))
-        .filter_map(|(id, _)| docs.paths.get(id).map(|s| (*id, s.path.join("::"))))
+        .filter_map(|(id, _)| Some((*id, path_of(docs, id)?)))
         .collect();
 
     let mut parent_of: HashMap<Id, Id> = HashMap::new();

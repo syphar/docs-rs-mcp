@@ -1,7 +1,7 @@
 use crate::{
     client::{
         get_item::resolve_item,
-        items::{resolve_through_uses, summary_of},
+        items::{path_of, resolve_through_uses, summary_of},
         search_items::{Reexport, UnexpandedExternalGlob, external_source, reexport_info},
     },
     errors::Error,
@@ -41,11 +41,8 @@ pub(crate) fn list_module(
     path: Option<&[&str]>,
 ) -> Result<Listing, Error> {
     let (module_id, m) = resolve_module(docs, path)?;
-    let module_path = docs
-        .paths
-        .get(&module_id)
-        .map(|s| s.path.join("::"))
-        .unwrap_or_else(|| path.unwrap_or_default().join("::"));
+    let module_path =
+        path_of(docs, &module_id).unwrap_or_else(|| path.unwrap_or_default().join("::"));
 
     let mut entries: Vec<Entry> = m
         .items

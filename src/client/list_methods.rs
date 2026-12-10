@@ -1,5 +1,9 @@
 use crate::{
-    client::{get_item::resolve_item, items::summary_of, render},
+    client::{
+        get_item::resolve_item,
+        items::{full_path, summary_of},
+        render,
+    },
     types::rustdoc_types::ItemKind,
 };
 use rustdoc_types::{ItemEnum, Type};
@@ -49,12 +53,7 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
             Type::ResolvedPath(p) if p.id == type_id => {}
             _ => continue,
         }
-        let via_trait = imp.trait_.as_ref().map(|t| {
-            docs.paths
-                .get(&t.id)
-                .map(|summary| summary.path.join("::"))
-                .unwrap_or_else(|| t.path.clone())
-        });
+        let via_trait = imp.trait_.as_ref().map(|t| full_path(docs, t));
         for method_id in &imp.items {
             let Some(method) = docs.index.get(method_id) else {
                 continue;

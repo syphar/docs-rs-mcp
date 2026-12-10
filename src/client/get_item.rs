@@ -1,5 +1,8 @@
 use crate::{
-    client::{items::resolve_through_uses, render},
+    client::{
+        items::{path_of, resolve_through_uses},
+        render,
+    },
     types::rustdoc_types::ItemKind,
 };
 use rmcp::schemars;
@@ -79,11 +82,7 @@ pub(crate) fn get_item(
 ) -> Option<ItemRecord> {
     let (id, item) = resolve_item(docs, path)?;
 
-    let canonical_path = docs
-        .paths
-        .get(&id)
-        .map(|s| s.path.join("::"))
-        .unwrap_or_else(|| path.join("::"));
+    let canonical_path = path_of(docs, &id).unwrap_or_else(|| path.join("::"));
 
     let mut record = ItemRecord {
         id,
