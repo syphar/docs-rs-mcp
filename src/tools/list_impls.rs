@@ -42,12 +42,7 @@ pub(crate) async fn handle(
 
     let path: Vec<_> = args.type_path.split("::").collect();
 
-    let impls = list_impls::list_impls(&docs, &path).ok_or_else(|| {
-        McpError::resource_not_found(
-            "no type (struct/enum/union/primitive) found at the given path",
-            None,
-        )
-    })?;
+    let impls = list_impls::list_impls(&docs, &path)?;
 
     render_response(ListImplsResult {
         target: docs.target_resolution(),

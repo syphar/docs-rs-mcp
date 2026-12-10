@@ -1,4 +1,7 @@
-use crate::client::{get_item::resolve_item, items::full_path, render};
+use crate::{
+    client::{get_item::find_item, items::full_path, render},
+    errors::Error,
+};
 use rustdoc_types::{ItemEnum, Type};
 use serde::Serialize;
 
@@ -14,8 +17,7 @@ pub(crate) struct Implementor {
     pub(crate) signature: String,
 }
 
-/// List types that implement the trait at `trait_path`. Returns `None` when
-/// the path doesn't resolve, or when the resolved item is not a trait.
+/// List types that implement the trait at `trait_path`.
 ///
 /// Limitations:
 ///   - Only implementors visible in *this* crate's rustdoc JSON are returned.
@@ -28,10 +30,10 @@ pub(crate) struct Implementor {
 pub(crate) fn list_implementors(
     docs: &rustdoc_types::Crate,
     trait_path: &[&str],
-) -> Option<Vec<Implementor>> {
-    let (_id, item) = resolve_item(docs, trait_path)?;
+) -> Result<Vec<Implementor>, Error> {
+    let (_id, item) = find_item(docs, trait_path)?;
     let ItemEnum::Trait(t) = &item.inner else {
-        return None;
+        return Err(Error::wrong_kind(trait_path, "trait"));
     };
 
     let mut out: Vec<Implementor> = t
@@ -57,7 +59,7 @@ pub(crate) fn list_implementors(
             .cmp(&b.type_path)
             .then_with(|| a.signature.cmp(&b.signature))
     });
-    Some(out)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -88,7 +90,10 @@ mod tests {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
         // Router is a struct, not a trait.
         let path = ["axum", "routing", "Router"];
-        assert!(list_implementors(&docs, &path).is_none());
+        assert_eq!(
+            list_implementors(&docs, &path).unwrap_err().to_string(),
+            "axum::routing::Router is not a trait"
+        );
         Ok(())
     }
 
@@ -96,7 +101,10 @@ mod tests {
     async fn test_unknown_trait_returns_none() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
         let path = ["axum", "no_such_trait"];
-        assert!(list_implementors(&docs, &path).is_none());
+        assert!(matches!(
+            list_implementors(&docs, &path),
+            Err(Error::ItemNotFound(_))
+        ));
         Ok(())
     }
 }

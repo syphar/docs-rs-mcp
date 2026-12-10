@@ -42,8 +42,7 @@ pub(crate) async fn handle(
 
     let path: Vec<&str> = args.type_path.split("::").collect();
 
-    let methods = list_methods::list_methods(&docs, &path)
-        .ok_or_else(|| McpError::resource_not_found("type not found at the given path", None))?;
+    let methods = list_methods::list_methods(&docs, &path)?;
 
     render_response(ListMethodsResult {
         target: docs.target_resolution(),

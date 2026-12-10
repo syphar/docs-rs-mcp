@@ -28,8 +28,11 @@ pub(crate) enum Error {
     #[error("item not found: {0}")]
     ItemNotFound(String),
 
-    #[error("{0} is not a module")]
-    NotAModule(String),
+    #[error("{path} is not a {expected}")]
+    WrongKind {
+        path: String,
+        expected: &'static str,
+    },
 
     #[error(
         "{path} re-exports module {source_path} from crate {source_crate}{}; \
@@ -66,13 +69,12 @@ impl Error {
         }
     }
 
-    pub(crate) fn item_not_found<S, I>(path: I) -> Self
-    where
-        S: Into<String>,
-        I: IntoIterator<Item = S>,
-    {
-        let path: Vec<_> = path.into_iter().map(Into::into).collect();
-        Error::ItemNotFound(path.join("::"))
+    /// `path` resolves, but to an item other than the `expected` kind.
+    pub(crate) fn wrong_kind(path: &[&str], expected: &'static str) -> Self {
+        Error::WrongKind {
+            path: path.join("::"),
+            expected,
+        }
     }
 }
 

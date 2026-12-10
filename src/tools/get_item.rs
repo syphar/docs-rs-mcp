@@ -4,7 +4,6 @@ use crate::{
         get_item::{self, Verbosity},
     },
     context::Context,
-    errors::Error,
     tools::{DocsArgs, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
@@ -56,8 +55,7 @@ pub(crate) async fn handle(
 
     let path: Vec<&str> = args.path.split("::").collect();
 
-    let record = get_item::get_item(&docs, &path, args.verbosity)
-        .ok_or_else(|| Error::item_not_found(path))?;
+    let record = get_item::get_item(&docs, &path, args.verbosity)?;
 
     render_response(GetItemResult {
         target: docs.target_resolution(),

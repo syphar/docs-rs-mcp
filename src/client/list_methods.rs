@@ -1,9 +1,10 @@
 use crate::{
     client::{
-        get_item::resolve_item,
+        get_item::find_item,
         items::{full_path, summary_of, type_impls},
         render,
     },
+    errors::Error,
     types::rustdoc_types::ItemKind,
 };
 use rustdoc_types::{ItemEnum, Type};
@@ -27,8 +28,8 @@ pub(crate) struct Method {
     pub(crate) deprecated: bool,
 }
 
-/// List inherent + trait-impl methods on the type at `type_path`. Returns
-/// `None` if no struct, enum, union or primitive resolves at that path.
+/// List inherent + trait-impl methods on the struct, enum, union or primitive
+/// at `type_path`.
 /// Methods of primitives aren't found: their impls aren't `ResolvedPath`s.
 ///
 /// Limitations:
@@ -37,11 +38,15 @@ pub(crate) struct Method {
 ///   - Default trait methods that the impl doesn't override aren't repeated
 ///     here; call `get_item` on the trait to see them.
 ///   - Only function-shaped items are returned (no associated consts/types).
-pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> Option<Vec<Method>> {
-    let (type_id, item) = resolve_item(docs, type_path)?;
+pub(crate) fn list_methods(
+    docs: &rustdoc_types::Crate,
+    type_path: &[&str],
+) -> Result<Vec<Method>, Error> {
+    let (type_id, item) = find_item(docs, type_path)?;
+    let impls = type_impls(docs, item).ok_or_else(|| Error::wrong_kind(type_path, "type"))?;
 
     let mut methods: Vec<Method> = Vec::new();
-    for imp in type_impls(docs, item)? {
+    for imp in impls {
         // rustdoc copies blanket impls (`impl<T> Into<U> for T`) onto every
         // type with `for_` set to the concrete type; `blanket_impl` marks them.
         if imp.blanket_impl.is_some() {
@@ -79,7 +84,7 @@ pub(crate) fn list_methods(docs: &rustdoc_types::Crate, type_path: &[&str]) -> O
             .cmp(&b.name)
             .then_with(|| a.via_trait.cmp(&b.via_trait))
     });
-    Some(methods)
+    Ok(methods)
 }
 
 #[cfg(test)]
@@ -139,7 +144,10 @@ mod tests {
     async fn test_unknown_type_returns_none() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
         let path = ["axum", "no_such_type"];
-        assert!(list_methods(&docs, &path).is_none());
+        assert!(matches!(
+            list_methods(&docs, &path),
+            Err(Error::ItemNotFound(_))
+        ));
         Ok(())
     }
 }

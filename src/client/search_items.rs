@@ -533,7 +533,7 @@ mod tests {
         for m in &matches {
             let path: Vec<&str> = m.path.split("::").collect();
             assert!(
-                get_item(&docs, &path, Verbosity::Signature).is_some(),
+                get_item(&docs, &path, Verbosity::Signature).is_ok(),
                 "search result path {} resolves with get_item",
                 m.path
             );

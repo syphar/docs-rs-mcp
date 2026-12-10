@@ -3,6 +3,7 @@ use crate::{
         items::{path_of, resolve_through_uses, type_impls},
         render,
     },
+    errors::Error,
     types::rustdoc_types::ItemKind,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -70,18 +71,13 @@ pub(crate) struct ItemRecord {
     pub(crate) examples: Vec<String>,
 }
 
-/// Look up a single item by its fully-qualified path. Tries the canonical
-/// path first; falls back to walking module children from the crate root
-/// (following `pub use` chains) so re-export paths like `axum::Router`
-/// resolve to `axum::routing::Router`. Returns `None` for paths that don't
-/// resolve, or that resolve into another crate (whose items aren't in this
-/// rustdoc JSON).
+/// Look up a single item by its fully-qualified path, see [`find_item`].
 pub(crate) fn get_item(
     docs: &rustdoc_types::Crate,
     path: &[&str],
     verbosity: Verbosity,
-) -> Option<ItemRecord> {
-    let (id, item) = resolve_item(docs, path)?;
+) -> Result<ItemRecord, Error> {
+    let (id, item) = find_item(docs, path)?;
 
     let canonical_path = path_of(docs, &id).unwrap_or_else(|| path.join("::"));
 
@@ -111,7 +107,19 @@ pub(crate) fn get_item(
         record.docs = Some(d.clone());
     }
 
-    Some(record)
+    Ok(record)
+}
+
+/// The item at `path`. Tries the canonical path first; falls back to walking
+/// module children from the crate root (following `pub use` chains) so
+/// re-export paths like `axum::Router` resolve to `axum::routing::Router`.
+/// `ItemNotFound` for paths that don't resolve, or that resolve into another
+/// crate (whose items aren't in this rustdoc JSON).
+pub(crate) fn find_item<'a>(
+    docs: &'a rustdoc_types::Crate,
+    path: &[&str],
+) -> Result<(Id, &'a rustdoc_types::Item), Error> {
+    resolve_item(docs, path).ok_or_else(|| Error::ItemNotFound(path.join("::")))
 }
 
 pub(crate) fn resolve_item<'a>(
@@ -347,7 +355,10 @@ mod tests {
 
         // `impl Sink<Message> for WebSocket` is in `Message`'s impl list.
         let path = ["axum", "extract", "ws", "Message", "poll_ready"];
-        assert!(get_item(&docs, &path, Verbosity::Signature).is_none());
+        assert!(matches!(
+            get_item(&docs, &path, Verbosity::Signature),
+            Err(Error::ItemNotFound(_))
+        ));
 
         Ok(())
     }
@@ -357,7 +368,10 @@ mod tests {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
         let path = ["axum", "no_such_thing"];
-        assert!(get_item(&docs, &path, Verbosity::Signature).is_none());
+        assert!(matches!(
+            get_item(&docs, &path, Verbosity::Signature),
+            Err(Error::ItemNotFound(_))
+        ));
 
         Ok(())
     }

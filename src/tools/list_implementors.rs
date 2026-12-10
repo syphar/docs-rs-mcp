@@ -43,8 +43,7 @@ pub(crate) async fn handle(
 
     let path: Vec<_> = args.trait_path.split("::").collect();
 
-    let implementors = list_implementors::list_implementors(&docs, &path)
-        .ok_or_else(|| McpError::resource_not_found("no trait found at the given path", None))?;
+    let implementors = list_implementors::list_implementors(&docs, &path)?;
 
     render_response(ListImplementorsResult {
         target: docs.target_resolution(),

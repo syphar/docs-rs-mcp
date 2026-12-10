@@ -75,7 +75,7 @@ fn resolve_module<'a>(
     match resolve_item(docs, path) {
         Some((id, item)) => match &item.inner {
             ItemEnum::Module(m) => Ok((id, m)),
-            _ => Err(Error::NotAModule(path.join("::"))),
+            _ => Err(Error::wrong_kind(path, "module")),
         },
         None => {
             Err(external_module(docs, path).unwrap_or_else(|| Error::ItemNotFound(path.join("::"))))
@@ -279,7 +279,10 @@ mod tests {
         // A re-export path, resolved like `get_item` does.
         assert!(matches!(
             list_module(&docs, Some(&["axum", "Router"])),
-            Err(Error::NotAModule(_))
+            Err(Error::WrongKind {
+                expected: "module",
+                ..
+            })
         ));
         Ok(())
     }
