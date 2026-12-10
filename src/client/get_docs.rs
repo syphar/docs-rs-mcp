@@ -19,7 +19,7 @@ use tracing::{debug, instrument, warn};
 /// from older documents, so their meaning is unchanged. Formats before 57 also
 /// need [`upgrade_pre_57`].
 pub(crate) const SUPPORTED_FORMAT_VERSIONS: RangeInclusive<u32> =
-    54..=rustdoc_types::FORMAT_VERSION;
+    46..=rustdoc_types::FORMAT_VERSION;
 
 /// How long a cached rustdoc JSON file is used before it's revalidated with
 /// docs.rs.
@@ -282,15 +282,36 @@ pub(crate) async fn parse_rustdoc_json(path: impl AsRef<Path>) -> Result<rustdoc
     .await?
 }
 
-/// Format 57 added the required `ExternalCrate::path`. Fill it in for formats
-/// 54 to 56 so they parse with the current types. Returns `false` if the
+/// Bring formats 46 to 56 to the current types:
+///   - format 57 added the required `ExternalCrate::path`; fill it in.
+///   - format 54 turned `Item::attrs` from strings into `Attribute`s; keep
+///     each string as `Attribute::Other`, as newer formats do for attributes
+///     without their own variant.
+///
+/// Other changes since 46 were to attribute spellings, or made fields
+/// optional, which the current types read as-is. Returns `false` if the
 /// document isn't one of those formats.
 fn upgrade_pre_57(value: &mut serde_json::Value) -> bool {
     let Some(format_version) = value["format_version"].as_u64() else {
         return false;
     };
-    if !(54..57).contains(&format_version) {
+    if !(46..57).contains(&format_version) {
         return false;
+    }
+    if format_version < 54
+        && let Some(items) = value
+            .get_mut("index")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        let attrs = items
+            .values_mut()
+            .filter_map(|item| item.get_mut("attrs")?.as_array_mut())
+            .flatten();
+        for attr in attrs {
+            if let Some(text) = attr.as_str() {
+                *attr = serde_json::json!({ "other": text });
+            }
+        }
     }
     if let Some(crates) = value
         .get_mut("external_crates")
@@ -396,6 +417,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[test_case("anyhow_1.0.98.json.zst", 46, "anyhow")]
     #[test_case("rand_0.9.2.json.zst", 54, "rand")]
     #[test_case("anyhow_1.0.100.json.zst", 56, "anyhow")]
     #[test_case("axum_0.8.9.json.zst", 61, "axum")]
@@ -425,7 +447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[test_case(53, "a newer version of the crate may work")]
+    #[test_case(45, "a newer version of the crate may work")]
     #[test_case(rustdoc_types::FORMAT_VERSION + 1, "Update docs-rs-mcp")]
     async fn rejects_format_version_outside_supported_range(
         format_version: u32,

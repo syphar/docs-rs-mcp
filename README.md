@@ -61,11 +61,11 @@ docs.rs builds rustdoc JSON with the nightly of the day, so its format version
 depends on when a crate version was built. docs.rs never rebuilds old releases
 in newer formats.
 
-This server reads rustdoc JSON formats 54 through 61. It asks docs.rs for the
+This server reads rustdoc JSON formats 46 through 61. It asks docs.rs for the
 newest of these first, and falls back to the newest format docs.rs has for
 that build.
 
-- **Older formats** (builds from before format 54, mid-2025) fail with an error
+- **Older formats** (builds from before format 46, June 2025) fail with an error
   that suggests a newer version of the crate, or `readme` / `find_examples`,
   which don't need rustdoc JSON.
 - **Newer formats** fail with an error asking to update docs-rs-mcp.
@@ -233,8 +233,8 @@ just test     # cargo nextest
 
 CI runs the same recipes.
 
-Tests use checked-in fixtures (crate source zips, and rustdoc JSON in formats 54,
-56 and 61) and a mockito-backed test server, so they run offline. The tests
+Tests use checked-in fixtures (crate source zips, and rustdoc JSON in formats 46,
+54, 56 and 61) and a mockito-backed test server, so they run offline. The tests
 parse the older fixtures too: if a `rustdoc-types` update adds a required field
 that breaks them, extend the compatibility shim in `src/client/get_docs.rs`.
 
