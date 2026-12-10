@@ -2,6 +2,7 @@ use std::{
     env,
     io::{self, IsTerminal as _},
     process,
+    time::Instant,
 };
 
 use crate::{
@@ -46,9 +47,9 @@ const ENV_NAME: &str = "DOCS_RS_MCP_LOG";
 ///
 /// Both honour `DOCS_RS_MCP_LOG` (an `EnvFilter`) if set.
 ///
-/// `log_to_file` is off in CLI mode: the per-PID file name would leave one
-/// file per invocation, which `max_log_files` never prunes.
-fn init_tracing(config: &Config, log_to_file: bool) -> Result<()> {
+/// CLI calls share one file per day instead, since a per-PID name would
+/// leave one file per call.
+fn init_tracing(config: &Config, cli: bool) -> Result<()> {
     let pid = process::id();
 
     let stderr_layer = fmt::layer()
@@ -61,11 +62,15 @@ fn init_tracing(config: &Config, log_to_file: bool) -> Result<()> {
                 .from_env_lossy(),
         );
 
-    let file_layer = if log_to_file && let Some(log_dir) = &config.log_dir {
+    let file_layer = if let Some(log_dir) = &config.log_dir {
         std::fs::create_dir_all(log_dir)?;
         let file_appender = rolling::Builder::new()
             .rotation(rolling::Rotation::DAILY)
-            .filename_prefix(format!("{APP_NAME}.{pid}"))
+            .filename_prefix(if cli {
+                format!("{APP_NAME}.cli")
+            } else {
+                format!("{APP_NAME}.{pid}")
+            })
             .filename_suffix("log")
             .max_log_files(10)
             .build(log_dir)?;
@@ -114,7 +119,7 @@ async fn main() -> Result<()> {
         .merge(Toml::file(&config_file))
         .extract()?;
 
-    init_tracing(&config, cli.command.is_none())?;
+    init_tracing(&config, cli.command.is_some())?;
 
     info!(
         cwd = env::current_dir()
@@ -129,7 +134,13 @@ async fn main() -> Result<()> {
     let context = Context::new(config).await?;
 
     if let Some(command) = cli.command {
-        match command.run(&context).await {
+        let started = Instant::now();
+        let mut argv = env::args().skip(1);
+        let tool = argv.next().unwrap_or_default().replace('-', "_");
+        let arguments = serde_json::to_string(&argv.collect::<Vec<_>>())?;
+        let result = command.run(&context).await;
+        usage::log_tool_call("cli", &tool, &arguments, result.as_ref(), started.elapsed());
+        match result {
             Ok(result) => {
                 // Pretty JSON for humans in a terminal. Piped (as agents run it),
                 // print the text content blocks, i.e. what an MCP client shows the model.
