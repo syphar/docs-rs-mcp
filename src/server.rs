@@ -16,6 +16,7 @@ use crate::{
         resolve_version::{self, ResolveVersionArgs},
         search_items::{self, SearchItemsArgs},
     },
+    usage,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -24,6 +25,7 @@ use rmcp::{
     service::RequestContext,
     tool, tool_handler, tool_router,
 };
+use std::time::Instant;
 
 pub struct DocsServer {
     tool_router: ToolRouter<DocsServer>,
@@ -186,19 +188,39 @@ impl ServerHandler for DocsServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let started = Instant::now();
         let known = self.tool_router.get(&request.name).is_some();
         let name = request.name.clone();
-        match self
+        let arguments = serde_json::to_string(&request.arguments.clone().unwrap_or_default())
+            .unwrap_or_default();
+        let client = context
+            .peer
+            .peer_info()
+            .map(|info| format!("{} {}", info.client_info.name, info.client_info.version))
+            .unwrap_or_default();
+
+        let response = match self
             .tool_router
             .call(ToolCallContext::new(self, request, context))
             .await
         {
             Err(err) if known => {
-                tracing::warn!(tool = %name, code = ?err.code, message = %err.message, "tool call failed");
                 Ok(CallToolResult::error(vec![ContentBlock::text(err.message)]).into())
             }
             other => other,
+        };
+
+        match &response {
+            Ok(CallToolResponse::Complete(result)) => {
+                usage::log_tool_call(&client, &name, &arguments, Ok(result), started.elapsed());
+            }
+            Err(err) => {
+                usage::log_tool_call(&client, &name, &arguments, Err(err), started.elapsed());
+            }
+            // Our tools always complete.
+            Ok(_) => {}
         }
+        response
     }
 }
 

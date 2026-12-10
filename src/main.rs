@@ -31,6 +31,7 @@ mod server;
 mod test_utils;
 mod tools;
 mod types;
+mod usage;
 
 pub(crate) const APP_NAME: &str = env!("CARGO_PKG_NAME");
 const ENV_NAME: &str = "DOCS_RS_MCP_LOG";
