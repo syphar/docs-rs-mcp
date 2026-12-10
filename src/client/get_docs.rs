@@ -62,6 +62,22 @@ impl LoadedDocs {
     }
 }
 
+/// Decompressed contents of a cached rustdoc JSON file. Some builds on docs.rs
+/// are compressed twice; those are decompressed again.
+fn open_rustdoc_json(path: &Path) -> Result<Box<dyn std::io::Read>> {
+    use std::io::{BufRead as _, BufReader};
+
+    /// The first bytes of every zstd frame.
+    const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+    let file = BufReader::new(std::fs::File::open(path)?);
+    let mut json = BufReader::new(zstd::stream::read::Decoder::new(file)?);
+    if json.fill_buf()?.starts_with(&ZSTD_MAGIC) {
+        return Ok(Box::new(zstd::stream::read::Decoder::with_buffer(json)?));
+    }
+    Ok(Box::new(json))
+}
+
 /// read the format version from a rustdoc JSON file.
 #[instrument(skip_all, fields(path=%path.as_ref().display()))]
 async fn read_format_version_from_rustdoc_json(path: impl AsRef<Path>) -> Result<u32> {
@@ -72,13 +88,7 @@ async fn read_format_version_from_rustdoc_json(path: impl AsRef<Path>) -> Result
 
     let path = path.as_ref().to_path_buf();
     spawn_blocking(move || {
-        use std::{fs, io};
-
-        let file = fs::File::open(&path)?;
-        let reader = io::BufReader::new(file);
-        let decoder = zstd::stream::read::Decoder::new(reader)?;
-
-        let rustdoc_json: RustdocJson = serde_json::from_reader(decoder)?;
+        let rustdoc_json: RustdocJson = serde_json::from_reader(open_rustdoc_json(&path)?)?;
 
         Ok(rustdoc_json.format_version)
     })
@@ -255,12 +265,7 @@ pub(crate) async fn get_docs(
 pub(crate) async fn parse_rustdoc_json(path: impl AsRef<Path>) -> Result<rustdoc_types::Crate> {
     let path = path.as_ref().to_path_buf();
     spawn_blocking(move || {
-        use std::{fs, io};
-
-        let open = || -> Result<_> {
-            let reader = io::BufReader::new(fs::File::open(&path)?);
-            Ok(zstd::stream::read::Decoder::new(reader)?)
-        };
+        let open = || open_rustdoc_json(&path);
 
         match serde_json::from_reader(open()?) {
             Ok(krate) => Ok(krate),
@@ -404,6 +409,18 @@ mod tests {
         assert_eq!(docs.format_version, format_version);
         assert!(SUPPORTED_FORMAT_VERSIONS.contains(&docs.format_version));
         assert_eq!(docs.paths[&docs.root].path, vec![crate_name]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn parses_doubly_compressed_rustdoc_json() -> Result<()> {
+        let once = std::fs::read(fixture("axum_0.8.9.json.zst")?)?;
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), zstd::encode_all(once.as_slice(), 0)?)?;
+
+        let docs = parse_rustdoc_json(file.path()).await?;
+
+        assert_eq!(docs.paths[&docs.root].path, vec!["axum"]);
         Ok(())
     }
 
