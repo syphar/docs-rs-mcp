@@ -1,4 +1,7 @@
-use crate::{client::render, types::rustdoc_types::ItemKind};
+use crate::{
+    client::{items::resolve_through_uses, render},
+    types::rustdoc_types::ItemKind,
+};
 use rmcp::schemars;
 use rustdoc_types::{Id, Impl, ItemEnum};
 use serde::{Deserialize, Serialize};
@@ -194,9 +197,9 @@ fn walk_from_root<'a>(
         path
     };
 
-    let mut current = chase_use_chain(docs, docs.root)?;
+    let mut current = resolve_through_uses(docs, docs.index.get(&docs.root)?)?;
     for segment in segments {
-        let ItemEnum::Module(m) = &current.1.inner else {
+        let ItemEnum::Module(m) = &current.inner else {
             return None;
         };
         let mut next = None;
@@ -207,25 +210,13 @@ fn walk_from_root<'a>(
                 _ => child.name.as_deref(),
             };
             if name == Some(segment) {
-                next = chase_use_chain(docs, *child_id);
+                next = resolve_through_uses(docs, child);
                 break;
             }
         }
         current = next?;
     }
-    Some(current)
-}
-
-fn chase_use_chain(docs: &rustdoc_types::Crate, start: Id) -> Option<(Id, &rustdoc_types::Item)> {
-    let mut id = start;
-    for _ in 0..32 {
-        let item = docs.index.get(&id)?;
-        match &item.inner {
-            ItemEnum::Use(u) => id = u.id?,
-            _ => return Some((id, item)),
-        }
-    }
-    None
+    Some((current.id, current))
 }
 
 fn extract_rust_code_blocks(docs: &str) -> Vec<String> {

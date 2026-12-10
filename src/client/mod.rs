@@ -5,6 +5,7 @@ pub(crate) mod get_docs;
 pub(crate) mod get_item;
 pub(crate) mod get_source;
 pub(crate) mod inspect_feature_flags;
+pub(crate) mod items;
 pub(crate) mod list_implementors;
 pub(crate) mod list_impls;
 pub(crate) mod list_methods;

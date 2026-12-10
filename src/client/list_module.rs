@@ -1,9 +1,8 @@
 use crate::{
     client::{
         get_item::resolve_item,
-        search_items::{
-            Reexport, UnexpandedExternalGlob, external_source, reexport_info, resolve_through_uses,
-        },
+        items::resolve_through_uses,
+        search_items::{Reexport, UnexpandedExternalGlob, external_source, reexport_info},
     },
     errors::Error,
     types::rustdoc_types::ItemKind,

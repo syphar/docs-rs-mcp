@@ -1,4 +1,4 @@
-use crate::types::rustdoc_types::ItemKind;
+use crate::{client::items::resolve_through_uses, types::rustdoc_types::ItemKind};
 use rustdoc_types::{Id, ItemEnum, Type};
 use serde::Serialize;
 use std::{
@@ -488,23 +488,6 @@ pub(crate) fn unexpanded_external_globs(
             .then_with(|| a.source_crate.cmp(&b.source_crate))
     });
     result
-}
-
-pub(crate) fn resolve_through_uses<'a>(
-    docs: &'a rustdoc_types::Crate,
-    item: &'a rustdoc_types::Item,
-) -> Option<&'a rustdoc_types::Item> {
-    let mut current = item;
-    for _ in 0..32 {
-        match &current.inner {
-            ItemEnum::Use(u) => {
-                let target_id = u.id?;
-                current = docs.index.get(&target_id)?;
-            }
-            _ => return Some(current),
-        }
-    }
-    None
 }
 
 fn join_path(prefix: &str, name: &str) -> String {
