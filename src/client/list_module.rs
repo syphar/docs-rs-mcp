@@ -1,10 +1,14 @@
 use crate::{
-    client::search_items::{
-        Reexport, UnexpandedExternalGlob, external_source, reexport_info, resolve_through_uses,
+    client::{
+        get_item::resolve_item,
+        search_items::{
+            Reexport, UnexpandedExternalGlob, external_source, reexport_info, resolve_through_uses,
+        },
     },
+    errors::Error,
     types::rustdoc_types::ItemKind,
 };
-use rustdoc_types::{Id, ItemEnum};
+use rustdoc_types::{Id, ItemEnum, Module};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -31,15 +35,18 @@ pub(crate) struct Listing {
     pub(crate) unexpanded_external_globs: Vec<UnexpandedExternalGlob>,
 }
 
-/// List direct children of a module. Returns `None` when no module exists
-/// at `path` (or when `path = Some(...)` doesn't resolve to a module).
-/// `path = None` lists the crate root.
-pub(crate) fn list_module(docs: &rustdoc_types::Crate, path: Option<&[String]>) -> Option<Listing> {
-    let (module_id, module_path_str) = resolve_module(docs, path)?;
-    let item = docs.index.get(&module_id)?;
-    let ItemEnum::Module(m) = &item.inner else {
-        return None;
-    };
+/// List direct children of the module at `path` (`None` lists the crate
+/// root). Canonical and re-export paths are accepted, like `get_item`.
+pub(crate) fn list_module(
+    docs: &rustdoc_types::Crate,
+    path: Option<&[&str]>,
+) -> Result<Listing, Error> {
+    let (module_id, m) = resolve_module(docs, path)?;
+    let module_path = docs
+        .paths
+        .get(&module_id)
+        .map(|s| s.path.join("::"))
+        .unwrap_or_else(|| path.unwrap_or_default().join("::"));
 
     let mut entries: Vec<Entry> = m
         .items
@@ -51,25 +58,64 @@ pub(crate) fn list_module(docs: &rustdoc_types::Crate, path: Option<&[String]>) 
         .collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.kind.cmp(&b.kind)));
 
-    let unexpanded_external_globs = external_globs_in(docs, &m.items, &module_path_str);
+    let unexpanded_external_globs = external_globs_in(docs, &m.items, &module_path);
 
-    Some(Listing {
+    Ok(Listing {
         entries,
         unexpanded_external_globs,
     })
 }
 
-fn resolve_module(docs: &rustdoc_types::Crate, path: Option<&[String]>) -> Option<(Id, String)> {
-    match path {
+fn resolve_module<'a>(
+    docs: &'a rustdoc_types::Crate,
+    path: Option<&[&str]>,
+) -> Result<(Id, &'a Module), Error> {
+    let Some(path) = path else {
+        return match &docs.index.get(&docs.root).map(|item| &item.inner) {
+            Some(ItemEnum::Module(m)) => Ok((docs.root, m)),
+            _ => Err(Error::ItemNotFound("crate root module".into())),
+        };
+    };
+    match resolve_item(docs, path) {
+        Some((id, item)) => match &item.inner {
+            ItemEnum::Module(m) => Ok((id, m)),
+            _ => Err(Error::NotAModule(path.join("::"))),
+        },
         None => {
-            let summary = docs.paths.get(&docs.root)?;
-            Some((docs.root, summary.path.join("::")))
+            Err(external_module(docs, path).unwrap_or_else(|| Error::ItemNotFound(path.join("::"))))
         }
-        Some(p) => docs.paths.iter().find_map(|(id, s)| {
-            (s.path == p && matches!(s.kind, rustdoc_types::ItemKind::Module))
-                .then(|| (*id, s.path.join("::")))
-        }),
     }
+}
+
+/// `pub use other_crate::module;` puts a module from another crate at `path`.
+/// Its contents are in that crate's docs, so point the caller there.
+fn external_module(docs: &rustdoc_types::Crate, path: &[&str]) -> Option<Error> {
+    let (name, parent) = path.split_last()?;
+    let (_, parent) = resolve_item(docs, parent)?;
+    let ItemEnum::Module(parent) = &parent.inner else {
+        return None;
+    };
+    parent.items.iter().find_map(|id| {
+        let ItemEnum::Use(u) = &docs.index.get(id)?.inner else {
+            return None;
+        };
+        let target = u.id?;
+        if u.is_glob || u.name != *name || docs.index.contains_key(&target) {
+            return None;
+        }
+        let summary = docs.paths.get(&target)?;
+        if summary.kind != rustdoc_types::ItemKind::Module {
+            return None;
+        }
+        let (source_crate, source_version) =
+            external_source(docs.external_crates.get(&summary.crate_id)?);
+        Some(Error::ExternalModule {
+            path: path.join("::"),
+            source_path: summary.path.join("::"),
+            source_crate,
+            source_version,
+        })
+    })
 }
 
 fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) -> Option<Entry> {
@@ -246,9 +292,36 @@ mod tests {
     async fn test_unknown_module_returns_none() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
-        let path = vec!["axum".to_string(), "no_such_module".to_string()];
-        assert!(list_module(&docs, Some(&path)).is_none());
+        let path = ["axum", "no_such_module"];
+        assert!(matches!(
+            list_module(&docs, Some(&path)),
+            Err(Error::ItemNotFound(_))
+        ));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn external_module_reexport_names_the_source_crate() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        let err = list_module(&docs, Some(&["axum", "http"])).err().unwrap();
+        let Error::ExternalModule { source_crate, .. } = &err else {
+            panic!("unexpected error {err:?}");
+        };
+        assert_eq!(source_crate, "http");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_module_path_is_not_a_module() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        // A re-export path, resolved like `get_item` does.
+        assert!(matches!(
+            list_module(&docs, Some(&["axum", "Router"])),
+            Err(Error::NotAModule(_))
+        ));
         Ok(())
     }
 }

@@ -70,8 +70,7 @@ pub(crate) async fn handle(
         Err(Error::MissingSourceFile(_)) => None,
         Err(error) => return Err(error.into()),
     };
-    let listing = list_module::list_module(&docs, None)
-        .ok_or_else(|| McpError::resource_not_found("crate root module not found", None))?;
+    let listing = list_module::list_module(&docs, None)?;
 
     render_response(CrateOverviewResult {
         target: docs.target_resolution(),

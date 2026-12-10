@@ -69,13 +69,8 @@ pub(crate) async fn handle(
     let target = args.target.as_deref().unwrap_or(HOST_TARGET);
     let docs = get_docs(context, &args.krate, args.version.as_ref(), Some(target)).await?;
 
-    let path_vec: Option<Vec<String>> = args
-        .path
-        .as_deref()
-        .map(|p| p.split("::").map(str::to_string).collect());
-
-    let listing = list_module::list_module(&docs, path_vec.as_deref())
-        .ok_or_else(|| McpError::resource_not_found("module not found at the given path", None))?;
+    let path: Option<Vec<&str>> = args.path.as_deref().map(|p| p.split("::").collect());
+    let listing = list_module::list_module(&docs, path.as_deref())?;
 
     render_response(ListModuleResult {
         target: docs.target_resolution(),

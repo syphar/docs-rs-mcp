@@ -28,6 +28,21 @@ pub(crate) enum Error {
     #[error("item not found: {0}")]
     ItemNotFound(String),
 
+    #[error("{0} is not a module")]
+    NotAModule(String),
+
+    #[error(
+        "{path} re-exports module {source_path} from crate {source_crate}{}; \
+         list it there",
+        source_version.as_ref().map(|v| format!(" {v}")).unwrap_or_default()
+    )]
+    ExternalModule {
+        path: String,
+        source_path: String,
+        source_crate: String,
+        source_version: Option<String>,
+    },
+
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
@@ -68,7 +83,9 @@ impl From<Error> for ErrorData {
             Error::MissingSourceFile(_) => ErrorData::resource_not_found(value.to_string(), None),
             Error::MissingMetadata(_) => ErrorData::resource_not_found(value.to_string(), None),
             Error::ResourceNotFound(_) => ErrorData::resource_not_found(value.to_string(), None),
-            Error::ItemNotFound(_) => ErrorData::resource_not_found(value.to_string(), None),
+            Error::ItemNotFound(_) | Error::NotAModule(_) | Error::ExternalModule { .. } => {
+                ErrorData::resource_not_found(value.to_string(), None)
+            }
             Error::UnsupportedRustdocJsonVersion { .. } => {
                 ErrorData::resource_not_found(value.to_string(), None)
             }
@@ -88,6 +105,18 @@ impl From<Arc<Error>> for Error {
             Error::MissingMetadata(metadata) => Self::MissingMetadata(metadata.clone()),
             Error::ResourceNotFound(name) => Self::ResourceNotFound(name.clone()),
             Error::ItemNotFound(path) => Self::ItemNotFound(path.clone()),
+            Error::NotAModule(path) => Self::NotAModule(path.clone()),
+            Error::ExternalModule {
+                path,
+                source_path,
+                source_crate,
+                source_version,
+            } => Self::ExternalModule {
+                path: path.clone(),
+                source_path: source_path.clone(),
+                source_crate: source_crate.clone(),
+                source_version: source_version.clone(),
+            },
             Error::UnsupportedRustdocJsonVersion {
                 krate,
                 version,
