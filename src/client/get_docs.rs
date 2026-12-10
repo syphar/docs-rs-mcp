@@ -1,5 +1,5 @@
 use crate::{
-    client::{dir_for_crate, download},
+    client::{Download, dir_for_crate, download},
     context::{Context, DocsKey},
     errors::Error,
 };
@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 use tokio::{fs, task::spawn_blocking};
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 /// Rustdoc JSON format versions we can parse with the current `rustdoc_types`.
 /// Formats in this range differ only in fields that are optional or missing
@@ -109,14 +109,18 @@ async fn fetch_rustdoc_json(
     let version = version.to_string();
 
     let target_dir = dir_for_crate(&context.config().cache_dir, krate, &version);
-    let target_path = target_dir
-        .join(target.unwrap_or("default_target"))
-        .with_extension("json.zst");
+    let file_name = target.unwrap_or("default_target");
+    let target_path = target_dir.join(format!("{file_name}.json.zst"));
+    let etag_path = target_dir.join(format!("{file_name}.json.zst.etag"));
 
-    if fs::try_exists(&target_path).await? {
-        debug!(target_path = %target_path.display(), "found rustdoc json");
-        return Ok(target_path);
-    }
+    // docs.rs rebuilds docs of existing releases, so a cached file is
+    // revalidated on every load with its stored ETag.
+    let cached = fs::try_exists(&target_path).await?;
+    let etag = if cached {
+        fs::read_to_string(&etag_path).await.ok()
+    } else {
+        None
+    };
 
     fs::create_dir_all(&target_dir).await?;
     let url = |format_version| {
@@ -130,14 +134,27 @@ async fn fetch_rustdoc_json(
     // docs.rs can keep several formats per build. Prefer the one our
     // `rustdoc_types` was made for, and fall back to the newest it has.
     let pinned = url(Some(rustdoc_types::FORMAT_VERSION))?;
-    debug!(url=%pinned, target_path=%target_path.display(), "downloading rustdoc json");
-    match download(pinned, &target_path).await {
+    debug!(url=%pinned, target_path=%target_path.display(), ?etag, "downloading rustdoc json");
+    let result = match download(pinned, &target_path, etag.as_deref()).await {
         Err(Error::VersionNotFound(_)) => {
             let url = url(None)?;
             debug!(%url, "pinned format not found, downloading newest format");
-            download(url, &target_path).await?;
+            download(url, &target_path, etag.as_deref()).await
         }
-        result => result?,
+        result => result,
+    };
+
+    match result {
+        Ok(Download::NotModified) => debug!("cached rustdoc json is up to date"),
+        // The file is already in place; a crash before the ETag is written
+        // only costs one extra download next time.
+        Ok(Download::Downloaded { etag: Some(etag) }) => fs::write(&etag_path, etag).await?,
+        Ok(Download::Downloaded { etag: None }) => {
+            let _ = fs::remove_file(&etag_path).await;
+        }
+        // Offline or docs.rs trouble: the cached copy is better than nothing.
+        Err(err) if cached => warn!(?err, "can't revalidate cached rustdoc json, using it"),
+        Err(err) => return Err(err),
     }
 
     Ok(target_path)
@@ -267,7 +284,7 @@ fn upgrade_pre_57(value: &mut serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{fixture, test_env};
+    use crate::test_utils::{TestEnv, fixture, test_env};
     use test_case::test_case;
 
     #[tokio::test]
@@ -454,6 +471,96 @@ mod tests {
         assert_eq!(docs.format_version, 56);
         pinned_mock.assert();
         newest_mock.assert();
+        Ok(())
+    }
+
+    fn pinned_url(krate: &str) -> String {
+        build_download_url(krate, "1.0.0", None, Some(rustdoc_types::FORMAT_VERSION))
+    }
+
+    /// Download `body` with ETag `"v1"` into the cache, as a first load would.
+    async fn cache_v1(env: &mut TestEnv) -> Result<PathBuf> {
+        let mock = env
+            .server
+            .mock("GET", pinned_url("etagged").as_str())
+            .with_header("etag", "\"v1\"")
+            .with_body("one")
+            .create();
+        let path = fetch_rustdoc_json(env.context(), "etagged", &VERSION, None).await?;
+        mock.assert();
+        mock.remove();
+        Ok(path)
+    }
+
+    const VERSION: semver::Version = semver::Version::new(1, 0, 0);
+
+    fn etag_of(path: &Path) -> String {
+        std::fs::read_to_string(path.with_file_name("default_target.json.zst.etag")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_download_stores_the_etag() -> Result<()> {
+        let mut env = test_env().await?;
+        let path = cache_v1(&mut env).await?;
+
+        assert_eq!(std::fs::read_to_string(&path)?, "one");
+        assert_eq!(etag_of(&path), "\"v1\"");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn not_modified_keeps_the_cached_file() -> Result<()> {
+        let mut env = test_env().await?;
+        cache_v1(&mut env).await?;
+        let mock = env
+            .server
+            .mock("GET", pinned_url("etagged").as_str())
+            .match_header("if-none-match", "\"v1\"")
+            .with_status(304)
+            .create();
+
+        let path = fetch_rustdoc_json(env.context(), "etagged", &VERSION, None).await?;
+
+        mock.assert();
+        assert_eq!(std::fs::read_to_string(&path)?, "one");
+        assert_eq!(etag_of(&path), "\"v1\"");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rebuilt_docs_replace_the_cached_file() -> Result<()> {
+        let mut env = test_env().await?;
+        cache_v1(&mut env).await?;
+        let mock = env
+            .server
+            .mock("GET", pinned_url("etagged").as_str())
+            .match_header("if-none-match", "\"v1\"")
+            .with_header("etag", "\"v2\"")
+            .with_body("two")
+            .create();
+
+        let path = fetch_rustdoc_json(env.context(), "etagged", &VERSION, None).await?;
+
+        mock.assert();
+        assert_eq!(std::fs::read_to_string(&path)?, "two");
+        assert_eq!(etag_of(&path), "\"v2\"");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_revalidation_uses_the_cached_file() -> Result<()> {
+        let mut env = test_env().await?;
+        cache_v1(&mut env).await?;
+        let mock = env
+            .server
+            .mock("GET", pinned_url("etagged").as_str())
+            .with_status(500)
+            .create();
+
+        let path = fetch_rustdoc_json(env.context(), "etagged", &VERSION, None).await?;
+
+        mock.assert();
+        assert_eq!(std::fs::read_to_string(&path)?, "one");
         Ok(())
     }
 }

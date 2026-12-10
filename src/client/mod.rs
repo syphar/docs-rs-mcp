@@ -18,7 +18,7 @@ pub(crate) mod status;
 use crate::errors::Error;
 use anyhow::Result;
 use futures_util::TryStreamExt as _;
-use reqwest::{StatusCode, Url};
+use reqwest::{StatusCode, Url, header};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -52,12 +52,34 @@ fn dir_for_crate(output_path: &Path, name: &str, version: &str) -> PathBuf {
     path
 }
 
-async fn download(url: Url, target_path: &Path) -> Result<(), Error> {
-    let response = CLIENT.get(url.clone()).send().await?;
+pub(crate) enum Download {
+    /// The server answered `304 Not Modified` to our `If-None-Match`.
+    NotModified,
+    Downloaded {
+        etag: Option<String>,
+    },
+}
+
+/// Download `url` to `target_path`. With `etag`, sends `If-None-Match` and
+/// leaves `target_path` untouched when the server answers `304`.
+async fn download(url: Url, target_path: &Path, etag: Option<&str>) -> Result<Download, Error> {
+    let mut request = CLIENT.get(url.clone());
+    if let Some(etag) = etag {
+        request = request.header(header::IF_NONE_MATCH, etag);
+    }
+    let response = request.send().await?;
     if response.status() == StatusCode::NOT_FOUND {
         return Err(Error::VersionNotFound(url));
     }
+    if response.status() == StatusCode::NOT_MODIFIED {
+        return Ok(Download::NotModified);
+    }
     let response = response.error_for_status()?;
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
 
     let stream = response.bytes_stream().map_err(io::Error::other);
 
@@ -75,5 +97,5 @@ async fn download(url: Url, target_path: &Path) -> Result<(), Error> {
     drop(file);
     tmp.persist(target_path).map_err(|e| e.error)?;
 
-    Ok(())
+    Ok(Download::Downloaded { etag })
 }

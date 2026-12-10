@@ -44,7 +44,7 @@ pub(crate) async fn fetch_crate(
 
     debug!(%url, target_path=%target_path.display(), "downloading crate source");
 
-    download(url, &target_path).await?;
+    download(url, &target_path, None).await?;
 
     Ok(target_path)
 }
