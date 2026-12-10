@@ -119,6 +119,35 @@ Anywhere that accepts a stdio MCP server: command `docs-rs-mcp`, no
 arguments. Configure logging via `RUST_LOG` if you want to see what it's
 doing.
 
+## CLI mode
+
+Some agents work better with a shell command than with MCP tools. Every tool
+is also a subcommand; it prints the same JSON result to stdout:
+
+```sh
+docs-rs-mcp resolve-version axum latest
+docs-rs-mcp get-item axum 0.8.4 axum::Router --verbosity signature
+docs-rs-mcp search-items tokio 1.47.1 --query spawn --kind function
+```
+
+`docs-rs-mcp --help` lists the commands, `docs-rs-mcp <command> --help`
+shows the full tool description and arguments.
+
+Agents still need to know the CLI exists. Install the bundled skill (re-run
+after upgrading the binary to update it):
+
+```sh
+docs-rs-mcp skill --install            # writes ~/.claude/skills/docs-rs-mcp/SKILL.md
+docs-rs-mcp skill --install <DIR>      # another agent's skills directory
+docs-rs-mcp skill                      # print it
+```
+
+For agents without skills, a line in `AGENTS.md` such as *"Look up Rust crate
+docs with `docs-rs-mcp --help`"* does the same job.
+
+CLI calls share the on-disk cache with the server, so repeated lookups don't
+download again; only `_logs/` is skipped.
+
 ## Cache & logs
 
 | Platform | Location |
