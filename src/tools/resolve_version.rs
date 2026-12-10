@@ -1,3 +1,4 @@
+use crate::types::names::CrateName;
 use crate::{
     client::status::get_docs_status, context::Context, tools::render_response,
     types::semver::VersionReq,
@@ -10,7 +11,7 @@ pub(crate) struct ResolveVersionArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
     #[arg(value_name = "CRATE")]
-    pub(crate) krate: String,
+    pub(crate) krate: CrateName,
     /// Semver requirement. A fully-qualified bare version such as "1.2.3"
     /// is treated as an exact match. Partial versions and explicit
     /// requirements use Cargo semantics. Examples: "1.2", "^1.5", "~1.2",
@@ -31,7 +32,7 @@ pub(crate) async fn handle(
 ) -> Result<CallToolResult, McpError> {
     let status = context
         .resolver_cache
-        .entry((args.krate.clone(), args.req.clone().into()))
+        .entry((args.krate.to_string(), args.req.clone().into()))
         .or_try_insert_with::<_, anyhow::Error>(async move {
             Ok(Arc::new(
                 get_docs_status(context, &args.krate, args.req.as_ref()).await?,
@@ -89,7 +90,7 @@ mod tests {
         let axum_result = handle(
             env.context(),
             ResolveVersionArgs {
-                krate: "axum".into(),
+                krate: "axum".parse().unwrap(),
                 req: VersionReq::default(),
             },
         )
@@ -97,7 +98,7 @@ mod tests {
         let tokio_result = handle(
             env.context(),
             ResolveVersionArgs {
-                krate: "tokio".into(),
+                krate: "tokio".parse().unwrap(),
                 req: VersionReq::default(),
             },
         )

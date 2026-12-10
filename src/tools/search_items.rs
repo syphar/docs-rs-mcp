@@ -1,3 +1,4 @@
+use crate::types::names::{CrateName, Target};
 use crate::{
     client::{
         get_docs::{TargetResolution, get_docs},
@@ -23,7 +24,7 @@ pub(crate) struct SearchItemsArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
     #[arg(value_name = "CRATE")]
-    pub(crate) krate: String,
+    pub(crate) krate: CrateName,
     /// Exact crate version to load rustdoc JSON for (e.g. "1.2.3"). This is
     /// not a semver requirement — ranges like "^1.2" or "*" are not accepted.
     /// Use the `resolve_version` tool first to turn a requirement into a
@@ -66,7 +67,7 @@ pub(crate) struct SearchItemsArgs {
     /// `std::os::windows::*` only on Windows, etc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub(crate) target: Option<String>,
+    pub(crate) target: Option<Target>,
 }
 
 fn default_limit() -> usize {

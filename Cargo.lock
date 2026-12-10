@@ -591,6 +591,7 @@ dependencies = [
  "moka",
  "parse-changelog",
  "pretty_assertions",
+ "regex",
  "reqwest",
  "rmcp",
  "rustdoc-types",

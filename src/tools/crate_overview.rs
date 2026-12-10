@@ -1,3 +1,4 @@
+use crate::types::names::{CrateName, Target};
 use crate::{
     client::{
         crate_metadata::{self, CrateMetadata},
@@ -21,12 +22,12 @@ const HOST_TARGET: &str = env!("BUILD_TARGET");
 pub(crate) struct CrateOverviewArgs {
     #[serde(alias = "name", alias = "crate")]
     #[arg(value_name = "CRATE")]
-    pub(crate) krate: String,
+    pub(crate) krate: CrateName,
     #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
     pub(crate) version: Version,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub(crate) target: Option<String>,
+    pub(crate) target: Option<Target>,
 }
 
 #[derive(Debug, Serialize)]

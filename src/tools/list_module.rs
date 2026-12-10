@@ -1,3 +1,4 @@
+use crate::types::names::{CrateName, Target};
 use crate::{
     client::{
         get_docs::{TargetResolution, get_docs},
@@ -21,7 +22,7 @@ pub(crate) struct ListModuleArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
     #[arg(value_name = "CRATE")]
-    pub(crate) krate: String,
+    pub(crate) krate: CrateName,
     /// Exact crate version (e.g. "1.2.3"). Not a semver requirement — call
     /// `resolve_version` first to turn a requirement into a concrete version.
     #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
@@ -36,7 +37,7 @@ pub(crate) struct ListModuleArgs {
     /// default target on 404.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub(crate) target: Option<String>,
+    pub(crate) target: Option<Target>,
 }
 
 #[derive(Debug, Serialize)]

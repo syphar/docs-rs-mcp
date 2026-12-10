@@ -1,3 +1,5 @@
+pub(crate) mod crates_io_validation;
+pub(crate) mod names;
 pub(crate) mod rustdoc_types;
 pub(crate) mod semver;
 

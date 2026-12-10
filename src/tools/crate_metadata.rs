@@ -1,3 +1,4 @@
+use crate::types::names::CrateName;
 use crate::{
     client::crate_metadata, context::Context, tools::render_response, types::semver::Version,
 };
@@ -8,7 +9,7 @@ pub(crate) struct CrateMetadataArgs {
     /// Name of the crate on crates.io.
     #[serde(alias = "name", alias = "crate")]
     #[arg(value_name = "CRATE")]
-    pub(crate) krate: String,
+    pub(crate) krate: CrateName,
     /// Exact crate version. Use `resolve_version` first if you only have a
     /// semver requirement.
     #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
