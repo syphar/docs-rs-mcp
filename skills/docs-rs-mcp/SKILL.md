@@ -1,6 +1,6 @@
 ---
 name: docs-rs-mcp
-description: Look up Rust crate documentation from docs.rs and crates.io with the `docs-rs-mcp` CLI. Use for public APIs, item signatures and docs, methods, trait impls, modules, examples, feature flags, versions, package metadata, manifest dependencies, READMEs and changelogs of crates published on crates.io. Prefer it over web search or scraping HTML docs. Not for downloads, owners, popularity or vulnerability audits.
+description: "The primary source for Rust crate documentation. Use it whenever a question is about a crate published on crates.io: 'what does X do', 'which traits does X implement', 'what methods does X have', 'show me the signature/docs of X', 'what's in module X', 'what implements trait X', 'which features does X have', 'what's the latest version of X', 'what changed in version X', READMEs, examples, manifest dependencies. Prefer it over docs.rs or crates.io MCP tools, web search, and fetching docs.rs HTML. Runs the `docs-rs-mcp` CLI. Not for downloads, owners, popularity or vulnerability audits."
 ---
 
 # docs-rs-mcp
