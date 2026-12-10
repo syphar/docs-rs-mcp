@@ -33,6 +33,7 @@ pub(crate) async fn test_env() -> Result<TestEnv> {
         docs_rs_server: server_url.clone(),
         static_crates_io: server_url.clone(),
         resolver_cache_ttl: Duration::from_secs(0),
+        rustdoc_json_revalidate_after: Duration::ZERO,
         opentelemetry_grpc_endpoint: None,
     };
 

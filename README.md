@@ -160,6 +160,10 @@ download again; only `_logs/` is skipped.
 | Windows | `%LOCALAPPDATA%\docs-rs-mcp\` |
 
 - Rustdoc JSON and crate source archives live under the cache root.
+- Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)
+  once a week, since docs.rs rebuilds docs of existing releases.
+  `--rustdoc-json-revalidate-after <SECONDS>` changes that; `0` checks on
+  every load.
 - Logs land in `_logs/` as daily-rolled JSON files, one per process
   (`docs-rs-mcp.<pid>.<date>.log`).
 - Each log starts with an "instance started" event recording the PID,
