@@ -117,7 +117,7 @@ command = "docs-rs-mcp"
 ### Other clients
 
 Anywhere that accepts a stdio MCP server: command `docs-rs-mcp`, no
-arguments. Configure logging via `RUST_LOG` if you want to see what it's
+arguments. Configure logging via `DOCS_RS_MCP_LOG` if you want to see what it's
 doing.
 
 ## CLI mode
@@ -150,7 +150,7 @@ For agents without skills, a line in `AGENTS.md` such as *"Look up Rust crate
 docs with `docs-rs-mcp --help`"* does the same job.
 
 CLI calls share the on-disk cache with the server, so repeated lookups don't
-download again; only `_logs/` is skipped.
+download again. They never write log files.
 
 ## Cache & logs
 
@@ -165,18 +165,20 @@ download again; only `_logs/` is skipped.
   be read.
 - Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)
   once a week, since docs.rs rebuilds docs of existing releases.
-- Logs land in `_logs/` as daily-rolled JSON files, one per process
-  (`docs-rs-mcp.<pid>.<date>.log`).
+- No log files are written unless `log_dir` is set in the config file. The
+  server then writes daily-rolled JSON files there, one per process
+  (`docs-rs-mcp.<pid>.<date>.log`); CLI calls never do.
 - Each log starts with an "instance started" event recording the cwd, the
   server version, the config file path and the config in use.
 
 ## Config file
 
-An optional TOML file moves the cache or the logs. Both keys are optional:
+An optional TOML file moves the cache or turns on log files. Both keys are
+optional:
 
 ```toml
 cache_dir = "/path/to/cache"   # default: the cache location above
-log_dir = "/path/to/logs"      # default: _logs/ in the default cache location
+log_dir = "/path/to/logs"      # default: no log files
 ```
 
 | Platform | Config file |

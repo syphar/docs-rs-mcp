@@ -39,13 +39,11 @@ const ENV_NAME: &str = "DOCS_RS_MCP_LOG";
 ///   - stderr (compact, WARN+ by default) — for visibility during dev.
 ///     **Never** stdout: the MCP server speaks JSON-RPC over stdio, so any
 ///     stray byte to stdout corrupts the wire protocol.
-///   - daily-rolled file under `<cache>/logs/`, JSON, INFO+ by default —
-///     persistent record for later inspection. The PID is part of the
-///     filename so concurrent instances don't share a file. Each event is
-///     flushed to disk immediately (see `FlushOnWrite`) so we survive
-///     SIGKILL with the log intact.
+///   - only with `log_dir` configured: daily-rolled files there, JSON, INFO+
+///     by default — persistent record for later inspection. The PID is part
+///     of the filename so concurrent instances don't share a file.
 ///
-/// All layers honour `RUST_LOG` if set.
+/// Both honour `DOCS_RS_MCP_LOG` (an `EnvFilter`) if set.
 ///
 /// `log_to_file` is off in CLI mode: the per-PID file name would leave one
 /// file per invocation, which `max_log_files` never prunes.
@@ -62,13 +60,14 @@ fn init_tracing(config: &Config, log_to_file: bool) -> Result<()> {
                 .from_env_lossy(),
         );
 
-    let file_layer = if log_to_file {
+    let file_layer = if log_to_file && let Some(log_dir) = &config.log_dir {
+        std::fs::create_dir_all(log_dir)?;
         let file_appender = rolling::Builder::new()
             .rotation(rolling::Rotation::DAILY)
             .filename_prefix(format!("{APP_NAME}.{pid}"))
             .filename_suffix("log")
             .max_log_files(10)
-            .build(&config.log_dir)?;
+            .build(log_dir)?;
 
         Some(
             fmt::layer()
@@ -125,8 +124,6 @@ async fn main() -> Result<()> {
         ?config,
         "instance started"
     );
-
-    info!(log_dir = %config.log_dir.display(), "tracing initialized");
 
     let context = Context::new(config).await?;
 

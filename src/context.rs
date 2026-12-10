@@ -7,7 +7,12 @@ use directories::BaseDirs;
 use moka::future::Cache;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::fs;
 
 #[derive(PartialEq, Eq, Hash)]
@@ -43,7 +48,6 @@ pub(crate) struct Context {
 impl Context {
     pub(crate) async fn new(config: Config) -> Result<Self> {
         fs::create_dir_all(&config.cache_dir).await?;
-        fs::create_dir_all(&config.log_dir).await?;
 
         Ok(Self {
             resolver_cache: Cache::builder().time_to_live(RESOLVER_CACHE_TTL).build(),
@@ -70,19 +74,19 @@ impl Context {
 pub(crate) struct Config {
     /// Directory for cached rustdoc JSON and manifests.
     pub(crate) cache_dir: PathBuf,
-    /// Directory for rolling log files.
-    pub(crate) log_dir: PathBuf,
+    /// Directory for rolling log files. No log files without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) log_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let cache_dir = BaseDirs::new()
-            .expect("can't find base dirs")
-            .cache_dir()
-            .join(APP_NAME);
         Self {
-            log_dir: cache_dir.join("_logs"),
-            cache_dir,
+            cache_dir: BaseDirs::new()
+                .expect("can't find base dirs")
+                .cache_dir()
+                .join(APP_NAME),
+            log_dir: None,
         }
     }
 }
@@ -91,7 +95,7 @@ impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("cache_dir", &self.cache_dir.display())
-            .field("log_dir", &self.log_dir.display())
+            .field("log_dir", &self.log_dir.as_deref().map(Path::display))
             .finish()
     }
 }

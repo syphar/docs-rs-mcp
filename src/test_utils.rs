@@ -26,7 +26,7 @@ pub(crate) async fn test_env() -> Result<TestEnv> {
     let server_url = Url::parse(&server.url()).unwrap();
     let config = Config {
         cache_dir: cache_dir.path().to_path_buf(),
-        log_dir: cache_dir.path().join("logs"),
+        log_dir: None,
     };
 
     let mut context = Context::new(config).await?;
