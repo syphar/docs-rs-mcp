@@ -150,7 +150,7 @@ For agents without skills, a line in `AGENTS.md` such as *"Look up Rust crate
 docs with `docs-rs-mcp --help`"* does the same job.
 
 CLI calls share the on-disk cache with the server, so repeated lookups don't
-download again. They never write log files.
+download again.
 
 ## Cache & logs
 
@@ -168,9 +168,13 @@ download again. They never write log files.
   once a week, since docs.rs rebuilds docs of existing releases.
 - No log files are written unless `log_dir` is set in the config file. The
   server then writes daily-rolled JSON files there, one per process
-  (`docs-rs-mcp.<pid>.<date>.log`); CLI calls never do.
-- Each log starts with an "instance started" event recording the cwd, the
-  server version, the config file path and the config in use.
+  (`docs-rs-mcp.<pid>.<date>.log`); CLI calls share one file per day
+  (`docs-rs-mcp.cli.<date>.log`). Files older than 30 days are deleted.
+- Each process logs an "instance started" event recording the cwd, the
+  version, the config file path and the config in use.
+- Every tool call logs a "tool call" event: the client (MCP client name and
+  version, or `cli`), tool, arguments (the MCP call's JSON object, or the
+  CLI's arguments as a list), error if any, response size and duration.
 
 ## Config file
 

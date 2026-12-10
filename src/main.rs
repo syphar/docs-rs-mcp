@@ -72,7 +72,6 @@ fn init_tracing(config: &Config, cli: bool) -> Result<()> {
                 format!("{APP_NAME}.{pid}")
             })
             .filename_suffix("log")
-            .max_log_files(10)
             .build(log_dir)?;
 
         Some(
