@@ -49,6 +49,7 @@ zstd = "0.14.5"
 crates-index = { version = "4.0.2", default-features = false, features = ["sparse"] }
 http = "1"
 regex = "1.13.2"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
 mockito = "1.7.2"

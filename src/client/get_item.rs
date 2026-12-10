@@ -5,6 +5,7 @@ use crate::{
     },
     types::rustdoc_types::ItemKind,
 };
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use rmcp::schemars;
 use rustdoc_types::{Id, Impl, ItemEnum};
 use serde::{Deserialize, Serialize};
@@ -60,7 +61,7 @@ pub(crate) struct ItemRecord {
     /// Raw doc string from `///` comments. Only present when `verbosity = "full"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) docs: Option<String>,
-    /// Rust fenced code blocks extracted from `docs`. Only present when
+    /// Rust code blocks (fenced or indented) extracted from `docs`. Only present when
     /// `verbosity = "full"`. Blocks tagged with non-Rust languages
     /// (e.g. ```text```) are skipped; rustdoc attributes (`ignore`, `no_run`,
     /// `should_panic`, `compile_fail`, `editionXXXX`) are treated as Rust.
@@ -216,26 +217,33 @@ fn walk_from_root<'a>(
     Some((current.id, current))
 }
 
+/// Rust code blocks in `docs`, the way rustdoc finds doctests: fenced blocks
+/// with a Rust (or empty) info string, and indented blocks.
 fn extract_rust_code_blocks(docs: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut lines = docs.lines();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim_start();
-        let Some(info) = trimmed.strip_prefix("```") else {
-            continue;
-        };
-        let is_rust = is_rust_info_string(info);
-
-        let mut block = String::new();
-        for inner in lines.by_ref() {
-            if inner.trim_start().starts_with("```") {
-                if is_rust && !block.trim().is_empty() {
+    let mut current: Option<String> = None;
+    for event in Parser::new(docs) {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let is_rust = match &kind {
+                    CodeBlockKind::Indented => true,
+                    CodeBlockKind::Fenced(info) => is_rust_info_string(info),
+                };
+                current = is_rust.then(String::new);
+            }
+            Event::Text(text) => {
+                if let Some(block) = &mut current {
+                    block.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(block) = current.take()
+                    && !block.trim().is_empty()
+                {
                     out.push(block);
                 }
-                break;
             }
-            block.push_str(inner);
-            block.push('\n');
+            _ => {}
         }
     }
     out
@@ -373,5 +381,38 @@ fn ignored_but_rust() {}
         assert!(blocks[0].contains("let x = 1;"));
         assert!(blocks[1].contains("implicit_rust"));
         assert!(blocks[2].contains("ignored_but_rust"));
+    }
+
+    #[test]
+    fn test_code_block_extraction_edge_cases() {
+        let docs = r#"
+~~~rust
+let tilde = 1;
+~~~
+
+````rust
+/// ```
+/// nested
+/// ```
+fn outer() {}
+````
+
+Indented:
+
+    let indented = 1;
+
+```text
+```rust
+still text
+```
+"#;
+        assert_eq!(
+            extract_rust_code_blocks(docs),
+            vec![
+                "let tilde = 1;\n",
+                "/// ```\n/// nested\n/// ```\nfn outer() {}\n",
+                "let indented = 1;\n",
+            ]
+        );
     }
 }
