@@ -1,5 +1,5 @@
 use crate::{
-    client::{dir_for_crate, download},
+    client::{CLIENT, dir_for_crate, download},
     context::{Context, DocsKey},
     errors::Error,
 };
@@ -14,9 +14,34 @@ use tar::Archive;
 use tokio::{fs, task::spawn_blocking};
 use tracing::{debug, instrument};
 
-/// build a crate source download url.
-pub(crate) fn build_download_url(krate: &str, version: &str) -> String {
-    format!("/crates/{krate}/{krate}-{version}.crate")
+/// The crates.io index config: cargo's cached copy if there is one, otherwise
+/// fetched from the index. Not written to cargo's cache.
+async fn index_config(context: &Context) -> Result<crates_index::IndexConfig, Error> {
+    if let Ok(config) = context.crates_io_index.index_config() {
+        return Ok(config);
+    }
+    let request = context
+        .crates_io_index
+        .make_config_request()
+        .map_err(anyhow::Error::from)?
+        .body(())
+        .map_err(anyhow::Error::from)?;
+    debug!(url = %request.uri(), "fetching index config");
+    // Only the URL is used: the request's headers ask for gzip, which our
+    // client doesn't decode.
+    let response = CLIENT
+        .get(request.uri().to_string())
+        .send()
+        .await?
+        .error_for_status()?;
+    let response = http::Response::builder()
+        .status(response.status().as_u16())
+        .body(response.bytes().await?.to_vec())
+        .map_err(anyhow::Error::from)?;
+    Ok(context
+        .crates_io_index
+        .parse_config_response(response, false)
+        .map_err(anyhow::Error::from)?)
 }
 
 #[instrument(skip(context))]
@@ -37,10 +62,14 @@ pub(crate) async fn fetch_crate(
     }
 
     fs::create_dir_all(&target_dir).await?;
-    let url = config
-        .static_crates_io
-        .join(&build_download_url(krate, &version))
-        .context("can't build download url")?;
+    let index_config = context
+        .index_config
+        .get_or_try_init(|| index_config(context))
+        .await?;
+    let url = index_config
+        .download_url(krate, &version)
+        .context("the index's download URL needs a checksum, which isn't supported")?;
+    let url = url.parse().context("invalid download url")?;
 
     debug!(%url, target_path=%target_path.display(), "downloading crate source");
 
@@ -168,10 +197,7 @@ mod tests {
 
         let _mock = env
             .server
-            .mock(
-                "GET",
-                build_download_url("axum", &version.to_string()).as_str(),
-            )
+            .mock("GET", "/crates/axum/axum-0.8.9.crate")
             .with_status(200)
             .with_body_from_file(&fixure_path)
             .create();
@@ -196,10 +222,7 @@ mod tests {
         let version = semver::Version::new(0, 8, 9);
         let _mock = env
             .server
-            .mock(
-                "GET",
-                build_download_url("axum", &version.to_string()).as_str(),
-            )
+            .mock("GET", "/crates/axum/axum-0.8.9.crate")
             .with_body_from_file(fixture("axum-0.8.9.crate")?)
             .create();
 
@@ -209,6 +232,8 @@ mod tests {
             assert!(path.join("Cargo.toml").exists());
             assert!(path.join("README.md").exists());
         }
+        // One index config fetch, shared by all downloads.
+        env.index_config.assert();
         Ok(())
     }
 }

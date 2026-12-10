@@ -47,6 +47,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 url = { version = "2.5.8", features = ["serde"] }
 tempfile = "3.27.0"
 zstd = "0.14.5"
+crates-index = { version = "4.0.2", default-features = false, features = ["sparse"] }
+http = "1"
+home = "0.5"
 
 [dev-dependencies]
 mockito = "1.7.2"
