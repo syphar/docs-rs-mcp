@@ -7,11 +7,12 @@ use anyhow::{Context as _, Result};
 use cargo_manifest::AbstractFilesystem;
 use std::{
     collections::BTreeSet,
-    io::{self, Cursor, Read as _},
+    fs::File,
+    io::{self, BufReader, Read as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::fs;
+use tokio::{fs, task::spawn_blocking};
 use tracing::{debug, instrument};
 use zip::{ZipArchive, result::ZipError};
 
@@ -45,10 +46,10 @@ async fn fetch_zip(
     Ok(target_path)
 }
 
-/// A crate release's source, read from its zip in memory. Paths are relative
-/// to the package root, like `Cargo.toml` or `examples/demo.rs`.
+/// A crate release's source, read from its cached zip file. Paths are
+/// relative to the package root, like `Cargo.toml` or `examples/demo.rs`.
 pub(crate) struct Source {
-    archive: ZipArchive<Cursor<Vec<u8>>>,
+    archive: ZipArchive<BufReader<File>>,
     /// Where [`Source::unpack`] writes files.
     unpack_dir: PathBuf,
 }
@@ -60,7 +61,11 @@ pub(crate) async fn fetch_source(
     version: &semver::Version,
 ) -> Result<Source, Error> {
     let zip = fetch_zip(context, krate, version).await?;
-    let archive = ZipArchive::new(Cursor::new(fs::read(&zip).await?))?;
+    // Opening reads the zip's central directory: blocking file I/O.
+    let path = zip.clone();
+    let archive = spawn_blocking(move || ZipArchive::new(BufReader::new(File::open(path)?)))
+        .await
+        .map_err(anyhow::Error::from)??;
     Ok(Source {
         archive,
         unpack_dir: zip.with_file_name("source"),
