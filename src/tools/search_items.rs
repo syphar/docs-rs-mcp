@@ -18,10 +18,11 @@ use serde::Serialize;
 /// target automatically.
 const HOST_TARGET: &str = env!("BUILD_TARGET");
 
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct SearchItemsArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
+    #[arg(value_name = "CRATE")]
     pub(crate) krate: String,
     /// Exact crate version to load rustdoc JSON for (e.g. "1.2.3"). This is
     /// not a semver requirement — ranges like "^1.2" or "*" are not accepted.
@@ -29,17 +30,21 @@ pub(crate) struct SearchItemsArgs {
     /// concrete version. To find the version currently used in a local
     /// project, run `cargo tree -p <crate>` or `cargo pkgid <crate>` in the
     /// project directory, or read it from `Cargo.lock`.
+    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
     pub(crate) version: Version,
     /// Optional search text matched against item names and paths
     /// (case-insensitive substring match). Omit to return all items
     /// (subject to `kind` and `limit`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
     pub(crate) query: Option<String>,
     /// Optional item kind filter, e.g. "struct", "enum", "trait", "function", "module".
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
     pub(crate) kind: Option<ItemKind>,
     /// Maximum number of matches to return. Defaults to 20.
     #[serde(default = "default_limit")]
+    #[arg(long, default_value_t = default_limit())]
     pub(crate) limit: usize,
     /// Target triple to fetch docs for (e.g. `"x86_64-unknown-linux-gnu"`,
     /// `"aarch64-apple-darwin"`, `"x86_64-pc-windows-msvc"`). Defaults to
@@ -60,6 +65,7 @@ pub(crate) struct SearchItemsArgs {
     /// items will diverge: `std::os::unix::*` only appears on Unix targets,
     /// `std::os::windows::*` only on Windows, etc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
     pub(crate) target: Option<String>,
 }
 

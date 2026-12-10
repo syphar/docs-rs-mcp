@@ -11,8 +11,10 @@ use rmcp::schemars;
     serde::Serialize,
     serde::Deserialize,
     schemars::JsonSchema,
+    clap::ValueEnum,
 )]
 #[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
 #[schemars(rename_all = "snake_case")]
 pub(crate) enum ItemKind {
     Module,

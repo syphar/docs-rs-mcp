@@ -12,13 +12,15 @@ use serde::Serialize;
 
 const HOST_TARGET: &str = env!("BUILD_TARGET");
 
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ListImplsArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
+    #[arg(value_name = "CRATE")]
     pub(crate) krate: String,
     /// Exact crate version. Use `resolve_version` first if you only have a
     /// semver requirement.
+    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
     pub(crate) version: Version,
     /// Fully-qualified path of the type whose impls to list, including the
     /// crate name (e.g. `"axum::routing::Router"` or `"axum::Router"`).
@@ -28,6 +30,7 @@ pub(crate) struct ListImplsArgs {
     /// the host the server was compiled for; falls back to the crate's
     /// docs.rs-default target on 404.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
     pub(crate) target: Option<String>,
 }
 

@@ -17,12 +17,15 @@ use serde::Serialize;
 
 const HOST_TARGET: &str = env!("BUILD_TARGET");
 
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct CrateOverviewArgs {
     #[serde(alias = "name", alias = "crate")]
+    #[arg(value_name = "CRATE")]
     pub(crate) krate: String,
+    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
     pub(crate) version: Version,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
     pub(crate) target: Option<String>,
 }
 

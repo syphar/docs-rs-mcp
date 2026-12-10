@@ -5,16 +5,18 @@ use crate::{
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use std::sync::Arc;
 
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ResolveVersionArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
+    #[arg(value_name = "CRATE")]
     pub(crate) krate: String,
     /// Semver requirement. A fully-qualified bare version such as "1.2.3"
     /// is treated as an exact match. Partial versions and explicit
     /// requirements use Cargo semantics. Examples: "1.2", "^1.5", "~1.2",
     /// ">=1.2, <1.5", "*". Defaults to "*" (latest).
     #[serde(default)]
+    #[arg(default_value = "*", value_parser = crate::types::parse_via_serde::<VersionReq>)]
     pub(crate) req: VersionReq,
 }
 

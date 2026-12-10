@@ -16,13 +16,15 @@ use serde::Serialize;
 /// 404.
 const HOST_TARGET: &str = env!("BUILD_TARGET");
 
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ListModuleArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
+    #[arg(value_name = "CRATE")]
     pub(crate) krate: String,
     /// Exact crate version (e.g. "1.2.3"). Not a semver requirement — call
     /// `resolve_version` first to turn a requirement into a concrete version.
+    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
     pub(crate) version: Version,
     /// Module path to list, fully qualified including the crate name
     /// (e.g. `"axum::extract"`). Omit to list the crate root.
@@ -33,6 +35,7 @@ pub(crate) struct ListModuleArgs {
     /// project targets something else. Falls back to the crate's docs.rs
     /// default target on 404.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
     pub(crate) target: Option<String>,
 }
 

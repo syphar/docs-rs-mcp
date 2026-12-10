@@ -13,13 +13,15 @@ use serde::Serialize;
 
 const HOST_TARGET: &str = env!("BUILD_TARGET");
 
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct GetItemArgs {
     /// Name of the crate on crates.io / docs.rs.
     #[serde(alias = "name", alias = "crate")]
+    #[arg(value_name = "CRATE")]
     pub(crate) krate: String,
     /// Exact crate version (e.g. "1.2.3"). Not a semver requirement — call
     /// `resolve_version` first to turn a requirement into a concrete version.
+    #[arg(value_parser = crate::types::parse_via_serde::<Version>)]
     pub(crate) version: Version,
     /// Fully-qualified path of the item, including the crate name
     /// (e.g. `"axum::Router"` or `"axum::routing::Router"`). Re-export paths
@@ -32,11 +34,13 @@ pub(crate) struct GetItemArgs {
     ///     fields/variants, function decl, etc.). No `docs`, no `examples`.
     ///   - `"full"`: signature + doc string + extracted Rust code blocks.
     #[serde(default)]
+    #[arg(long, value_enum, default_value_t)]
     pub(crate) verbosity: Verbosity,
     /// Target triple. Same semantics as `search_items.target`: defaults to
     /// the host the server was compiled for; falls back to the crate's
     /// docs.rs-default target on 404.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
     pub(crate) target: Option<String>,
 }
 

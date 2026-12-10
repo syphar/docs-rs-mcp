@@ -4,9 +4,19 @@ use rustdoc_types::{Id, Impl, ItemEnum};
 use serde::{Deserialize, Serialize};
 
 #[derive(
-    Default, Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema,
+    Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Deserialize,
+    Serialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
 )]
 #[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
 #[schemars(rename_all = "snake_case")]
 pub(crate) enum Verbosity {
     /// Structured signature, generics, fields/variants only. No docs, no
