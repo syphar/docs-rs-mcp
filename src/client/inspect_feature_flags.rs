@@ -65,10 +65,18 @@ pub(crate) async fn inspect_feature_flags(
     Ok(out)
 }
 
+/// Every optional dependency gets an implicit feature, including build and
+/// target-specific ones (dev-dependencies can't be optional).
 fn optional_dependency_features(manifest: &cargo_manifest::Manifest) -> BTreeSet<String> {
-    manifest
-        .dependencies
+    let target_sections = manifest
+        .target
         .iter()
+        .flat_map(|targets| targets.values())
+        .flat_map(|target| [&target.dependencies, &target.build_dependencies]);
+    [&manifest.dependencies, &manifest.build_dependencies]
+        .into_iter()
+        .flatten()
+        .chain(target_sections)
         .flat_map(|dependencies| dependencies.iter())
         .filter_map(|(name, dependency)| match dependency {
             cargo_manifest::Dependency::Detailed(detail) if detail.optional.unwrap_or(false) => {
@@ -112,5 +120,35 @@ mod tests {
         assert!(features.iter().any(|f| f.default));
 
         Ok(())
+    }
+
+    #[test]
+    fn optional_build_and_target_dependencies_are_features() {
+        let manifest = cargo_manifest::Manifest::from_slice(
+            br#"
+            [package]
+            name = "x"
+            version = "0.1.0"
+
+            [dependencies]
+            normal = { version = "1", optional = true }
+            required = "1"
+
+            [build-dependencies]
+            build = { version = "1", optional = true }
+
+            [target.'cfg(unix)'.dependencies]
+            unix = { version = "1", optional = true }
+
+            [target.'cfg(unix)'.build-dependencies]
+            unix_build = { version = "1", optional = true }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            optional_dependency_features(&manifest),
+            BTreeSet::from(["build", "normal", "unix", "unix_build"].map(String::from))
+        );
     }
 }
