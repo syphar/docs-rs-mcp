@@ -4,10 +4,7 @@ use crate::{
 };
 use rustdoc_types::{Id, ItemEnum, Type};
 use serde::Serialize;
-use std::{
-    collections::{HashMap, HashSet},
-    iter,
-};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Match {
@@ -58,45 +55,34 @@ pub(crate) fn search(
     let query_lower = query.map(|q| q.to_lowercase());
     let member_paths = member_paths(docs);
 
-    let mut matches: Vec<Match> = docs
-        .index
-        .values()
-        .filter_map(|item| {
-            // Re-exports are handled separately below.
-            if matches!(item.inner, ItemEnum::Use(_)) {
-                return None;
-            }
+    let items = docs.index.values().filter_map(|item| {
+        // Re-exports are collected separately below.
+        if matches!(item.inner, ItemEnum::Use(_)) {
+            return None;
+        }
+        let path = match (docs.paths.get(&item.id), member_paths.get(&item.id)) {
+            (Some(summary), _) => summary.path.join("::"),
+            // Members of impls on unnamed types can't be looked up.
+            (None, Some(member_path)) => member_path.clone()?,
+            (None, None) => item.name.clone()?,
+        };
+        Some(Match {
+            id: item.id,
+            name: item.name.clone().unwrap_or_default(),
+            path,
+            kind: item.inner.item_kind().into(),
+            aliases: aliases_of(item),
+            reexport: None,
+        })
+    });
 
-            let kind: ItemKind = item.inner.item_kind().into();
-            if kind_filter.is_some_and(|filter| filter != kind) {
-                return None;
-            }
-
-            let path = match (docs.paths.get(&item.id), member_paths.get(&item.id)) {
-                (Some(summary), _) => summary.path.join("::"),
-                // Members of impls on unnamed types can't be looked up.
-                (None, Some(member_path)) => member_path.clone()?,
-                (None, None) => item.name.clone()?,
-            };
-            let name = item.name.clone().unwrap_or_default();
-            let aliases = aliases_of(item);
-
-            if !matches_query(query_lower.as_deref(), &name, &path, &aliases) {
-                return None;
-            }
-
-            Some(Match {
-                id: item.id,
-                name,
-                path,
-                kind,
-                aliases,
-                reexport: None,
-            })
+    let mut matches: Vec<Match> = items
+        .chain(reexports(docs))
+        .filter(|m| {
+            kind_filter.is_none_or(|kind| kind == m.kind)
+                && matches_query(query_lower.as_deref(), m)
         })
         .collect();
-
-    collect_reexports(docs, query_lower.as_deref(), kind_filter, &mut matches);
 
     // Exact name matches first (same case before other case), then name
     // prefixes, then everything else.
@@ -157,16 +143,13 @@ fn member_paths(docs: &rustdoc_types::Crate) -> HashMap<Id, Option<String>> {
     out
 }
 
-fn matches_query<I, S>(query: Option<&str>, name: &str, path: &str, aliases: I) -> bool
-where
-    S: AsRef<str>,
-    I: IntoIterator<Item = S>,
-{
+/// Whether the lowercased `query` is in the match's name, path or aliases.
+fn matches_query(query: Option<&str>, m: &Match) -> bool {
     let Some(q) = query else { return true };
-    let mut haystack = format!("{name} {path}");
-    for a in aliases {
+    let mut haystack = format!("{} {}", m.name, m.path);
+    for a in &m.aliases {
         haystack.push(' ');
-        haystack.push_str(a.as_ref());
+        haystack.push_str(a);
     }
     haystack.to_lowercase().contains(q)
 }
@@ -210,12 +193,9 @@ fn extract_quoted_strings(s: &str) -> Vec<String> {
     out
 }
 
-fn collect_reexports(
-    docs: &rustdoc_types::Crate,
-    query: Option<&str>,
-    kind_filter: Option<ItemKind>,
-    out: &mut Vec<Match>,
-) {
+/// Items reachable through `pub use`, under the re-export's path.
+fn reexports(docs: &rustdoc_types::Crate) -> Vec<Match> {
+    let mut out = Vec::new();
     let parents = parent_module_paths(docs);
 
     let use_ids: Vec<Id> = docs
@@ -230,16 +210,9 @@ fn collect_reexports(
         // Per-top-level visited set: cycle protection without preventing a
         // given Use from being emitted under multiple distinct paths.
         let mut visited = HashSet::new();
-        expand_use(
-            docs,
-            use_id,
-            &parent_path,
-            &mut visited,
-            out,
-            query,
-            kind_filter,
-        );
+        expand_use(docs, use_id, &parent_path, &mut visited, &mut out);
     }
+    out
 }
 
 fn expand_use(
@@ -248,8 +221,6 @@ fn expand_use(
     prefix: &str,
     visited: &mut HashSet<Id>,
     out: &mut Vec<Match>,
-    query: Option<&str>,
-    kind_filter: Option<ItemKind>,
 ) {
     if !visited.insert(use_id) {
         return;
@@ -268,7 +239,7 @@ fn expand_use(
     let Some(target) = docs.index.get(&target_id) else {
         // Target lives in an external crate.
         if !u.is_glob {
-            emit_external_reexport(docs, target_id, &u.name, prefix, out, query, kind_filter);
+            emit_external_reexport(docs, target_id, &u.name, prefix, out);
         }
         // External globs are surfaced separately via `unexpanded_external_globs`;
         // the caller (the AI) can follow up by searching the source crate.
@@ -276,25 +247,17 @@ fn expand_use(
     };
 
     if !u.is_glob {
-        emit_reexport(docs, target, &u.name, prefix, out, query, kind_filter);
+        emit_reexport(docs, target, &u.name, prefix, out);
         // Re-export chains: `pub use a::b;` where `b` is itself a `use`.
         if matches!(target.inner, ItemEnum::Use(_)) {
             let new_prefix = join_path(prefix, &u.name);
-            expand_use(
-                docs,
-                target_id,
-                &new_prefix,
-                visited,
-                out,
-                query,
-                kind_filter,
-            );
+            expand_use(docs, target_id, &new_prefix, visited, out);
         }
         return;
     }
 
     // Glob in-index: target must be a module. Enumerate its children at `prefix`.
-    expand_module(docs, target_id, prefix, visited, out, query, kind_filter);
+    expand_module(docs, target_id, prefix, visited, out);
 }
 
 fn expand_module(
@@ -303,8 +266,6 @@ fn expand_module(
     prefix: &str,
     visited: &mut HashSet<Id>,
     out: &mut Vec<Match>,
-    query: Option<&str>,
-    kind_filter: Option<ItemKind>,
 ) {
     let Some(item) = docs.index.get(&module_id) else {
         return;
@@ -317,12 +278,12 @@ fn expand_module(
             continue;
         };
         if matches!(child.inner, ItemEnum::Use(_)) {
-            expand_use(docs, *child_id, prefix, visited, out, query, kind_filter);
+            expand_use(docs, *child_id, prefix, visited, out);
         } else {
             let Some(name) = child.name.as_deref() else {
                 continue;
             };
-            emit_reexport(docs, child, name, prefix, out, query, kind_filter);
+            emit_reexport(docs, child, name, prefix, out);
         }
     }
 }
@@ -333,27 +294,16 @@ fn emit_reexport(
     name: &str,
     prefix: &str,
     out: &mut Vec<Match>,
-    query: Option<&str>,
-    kind_filter: Option<ItemKind>,
 ) {
     let Some(resolved) = resolve_through_uses(docs, target) else {
         return;
     };
-    let kind: ItemKind = resolved.inner.item_kind().into();
-    if kind_filter.is_some_and(|filter| filter != kind) {
-        return;
-    }
-    let path = join_path(prefix, name);
-    let aliases = aliases_of(resolved);
-    if !matches_query(query, name, &path, &aliases) {
-        return;
-    }
     out.push(Match {
         id: resolved.id,
         name: name.to_string(),
-        path,
-        kind,
-        aliases,
+        path: join_path(prefix, name),
+        kind: resolved.inner.item_kind().into(),
+        aliases: aliases_of(resolved),
         reexport: Some(reexport_info(docs, resolved)),
     });
 }
@@ -364,29 +314,17 @@ fn emit_external_reexport(
     name: &str,
     prefix: &str,
     out: &mut Vec<Match>,
-    query: Option<&str>,
-    kind_filter: Option<ItemKind>,
 ) {
     let Some(summary) = docs.paths.get(&target_id) else {
         return;
     };
-    let kind: ItemKind = summary.kind.into();
-    if kind_filter.is_some_and(|filter| filter != kind) {
-        return;
-    }
-    let path = join_path(prefix, name);
-    // Aliases aren't available for cross-crate items — we only have the path
-    // summary, not the full Item with its attrs.
-    if !matches_query(query, name, &path, iter::empty::<String>()) {
-        return;
-    }
-
     let ext = docs.external_crates.get(&summary.crate_id);
     out.push(Match {
         id: target_id,
         name: name.to_string(),
-        path,
-        kind,
+        path: join_path(prefix, name),
+        kind: summary.kind.into(),
+        // Cross-crate items only have a path summary, no attrs.
         aliases: Vec::new(),
         reexport: Some(Reexport::from_external(ext)),
     });
