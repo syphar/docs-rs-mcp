@@ -8,8 +8,8 @@ crates from docs.rs rustdoc JSON and crates.io source archives.
 
 ## Commands
 
-Toolchain is pinned in `rust-toolchain.toml`; `just` and `cargo-nextest` in
-`mise.toml` (`mise install`). CI runs the same recipes:
+Toolchain is pinned in `rust-toolchain.toml`; `just`, `cargo-nextest` and
+`hyperfine` in `mise.toml` (`mise install`). CI runs the same recipes:
 
 ```sh
 just format   # cargo fmt check; fixes locally but still fails
@@ -17,15 +17,23 @@ just lint     # cargo clippy --all-targets --all-features -- -D warnings
 just test     # cargo nextest run --all-features --no-fail-fast
 cargo nextest run <filter>        # single test, e.g. `resolve_version`
 cargo run -- get-item axum 0.8.9 axum::Router --verbosity signature   # try a tool via the CLI
+just bench    # hyperfine on warm CLI calls, tokio up to aws-sdk-ec2
 ```
 
 Tests run offline: `test_utils::test_env()` gives a `Context` whose docs.rs and
 static.crates.io base URLs point at a mockito server; `docs_fixture()` loads
 rustdoc JSON from `tests/fixtures/` (formats 46, 49, 51, 52, 54, 56, 58, 61, plus source zips).
-Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
+`tests/real_world.rs` is the exception: real CLI calls (`run_command`) against
+docs.rs on pinned versions, through the normal cache dir (CI caches it; a cold
+run downloads about 100 crates). Add a case there for every bug found on a real
+crate. Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
 
 ## Architecture
 
+- **Library plus a thin binary.** `main.rs` only sets mimalloc and calls
+  `docs_rs_mcp::main` (`app.rs`: config, tracing, CLI or MCP server). The
+  library's public API is just that, `run_command`, `Context` and `Config`;
+  everything else stays crate-private.
 - **Two front-ends, one set of handlers.** `server.rs` (rmcp `#[tool_router]`)
   and `cli.rs` (clap subcommands) both call
   `tools::<name>::handle(context, args)`. Each `tools/<name>.rs` holds the args

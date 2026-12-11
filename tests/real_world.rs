@@ -1,0 +1,103 @@
+//! Real CLI calls against docs.rs, through the normal cache. They pin crate
+//! versions, so results only change with our code or a docs.rs rebuild.
+//! A cold cache downloads about 100 crates, among them aws-sdk-ec2 and all
+//! of bevy's.
+
+use docs_rs_mcp::{Config, Context, run_command};
+use test_case::test_case;
+
+/// What the CLI prints: the result as JSON, or `error: <message>`.
+async fn run(args: &[&str]) -> String {
+    let context = Context::new(Config::default()).await.unwrap();
+    match run_command(&context, args).await {
+        Ok(result) => match result.structured_content {
+            Some(value) => value.to_string(),
+            None => result
+                .content
+                .iter()
+                .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+                .collect(),
+        },
+        Err(message) => format!("error: {message}"),
+    }
+}
+
+// tokio
+#[test_case(&["search-items", "tokio", "1.54.1", "--query", "spawn_blocking", "--limit", "1"],
+    &[r#""path":"tokio::task::spawn_blocking""#], &[]; "free function ranks before methods")]
+#[test_case(&["get-item", "tokio", "1.54.1", "tokio::sync::Mutex::lock", "--verbosity", "signature"],
+    &["async fn lock(&self)"], &["CfgTrace"]; "method via importable path")]
+#[test_case(&["get-item", "tokio", "1.54.1", "Mutex"],
+    &["paths start with the crate name (tokio::...)"], &[]; "hint at the crate prefix")]
+// axum
+#[test_case(&["get-item", "axum", "0.8.9", "axum::routing::Router", "--verbosity", "signature"],
+    &[r#""path":"axum::Router""#, "pub struct Router<S = ()>"], &[]; "canonical path shows the importable one")]
+#[test_case(&["get-item", "axum", "0.8.9", "axum::extract::Json", "--verbosity", "signature"],
+    &[r#""path":"axum::Json""#], &[]; "shortest importable path")]
+#[test_case(&["get-item", "axum", "0.8.9", "axum::body::Bytes", "--verbosity", "signature"],
+    &[r#""source_crate":"bytes""#, r#""source_path":"bytes::Bytes""#], &[]; "re-export from another crate")]
+#[test_case(&["list-module", "axum", "0.8.9", "axum::http"],
+    &[r#""source_crate":"http""#, r#""name":"HeaderMap""#], &[]; "module re-exported from another crate")]
+#[test_case(&["list-impls", "axum", "0.8.9", "axum::Json"],
+    &[r#""trait_path":"axum::extract::FromRef""#], &["axum_core::"]; "other crates' traits by local path")]
+#[test_case(&["get-item", "axum", "0.8.9", "axum::Json::fmt", "--verbosity", "signature"],
+    &["fn fmt(&self"], &["$crate"]; "no crate placeholder in signatures")]
+// futures, clap, thiserror, rayon, anyhow
+#[test_case(&["search-items", "futures", "0.3.31", "--query", "join_all", "--limit", "1"],
+    &[r#""path":"futures::future::join_all""#], &[]; "search through re-exported crates")]
+#[test_case(&["search-items", "clap", "4.5.53", "--query", "Parser", "--limit", "1"],
+    &[r#""path":"clap::Parser""#], &[]; "search through a glob re-export")]
+#[test_case(&["get-item", "clap", "4.5.53", "clap::Parser::parse", "--verbosity", "signature"],
+    &["fn parse() -> Self", r#""source_crate":"clap_builder""#], &[]; "follow a glob re-export")]
+#[test_case(&["get-item", "clap", "4.5.53", "clap::builder::Nope"],
+    &["error: item not found: clap::builder::Nope"], &[]; "not found names the asked path")]
+#[test_case(&["get-item", "thiserror", "2.0.17", "thiserror::Error", "--verbosity", "signature"],
+    &[r#""path":"thiserror::Error""#, "#[derive(Error)]"], &[]; "proc macro derive")]
+#[test_case(&["get-item", "rayon", "1.11.0", "rayon::prelude", "--verbosity", "signature"],
+    &["pub mod prelude;"], &[]; "module")]
+#[test_case(&["search-items", "anyhow", "1.0.100", "--query", "context"],
+    &[r#""path":"anyhow::Context::context""#], &["core::option::Option::context"]; "no members of foreign types")]
+// big crates
+#[test_case(&["search-items", "bevy", "0.20.1", "--query", "Query", "--limit", "1"],
+    &[r#""path":"bevy::ecs::system::Query""#], &[]; "bevy search through nested re-exports")]
+#[test_case(&["get-item", "bevy", "0.20.1", "bevy::log::tracing::field::Visit", "--verbosity", "signature"],
+    &[r#""source_path":"tracing_core::field::Visit""#, "pub trait Visit"], &[]; "bevy four crates deep")]
+#[test_case(&["get-item", "winapi", "0.3.9", "winapi::um::winuser::MessageBoxW", "--verbosity", "signature"],
+    &["fn MessageBoxW(", r#""target_fallback":true"#], &[]; "windows-only crate falls back")]
+#[test_case(&["search-items", "aws-sdk-ec2", "1.289.0", "--query", "DescribeInstances", "--limit", "1"],
+    &[r#""path":"aws_sdk_ec2::operation::describe_instances::DescribeInstances""#], &[]; "aws-sdk-ec2 search")]
+#[test_case(&["get-item", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::Client::describe_instances", "--verbosity", "signature"],
+    &["fn describe_instances(&self)"], &[]; "aws-sdk-ec2 method")]
+#[test_case(&["search-items", "aws-sdk-s3", "1.165.0", "--query", "PutObject", "--limit", "1"],
+    &[r#""path":"aws_sdk_s3::operation::put_object::PutObject""#], &[]; "aws-sdk-s3 search")]
+#[test_case(&["search-items", "web-sys", "0.3.107", "--query", "HtmlCanvasElement", "--limit", "1"],
+    &[r#""path":"web_sys::HtmlCanvasElement""#], &[]; "web-sys search")]
+// versions
+#[test_case(&["resolve-version", "serde", "2.0"],
+    &["error: docs.rs has no version of serde matching ^2.0"], &[]; "no matching version")]
+#[tokio::test]
+async fn real_world(args: &[&str], contains: &[&str], not_contains: &[&str]) {
+    let output = run(args).await;
+    for expected in contains {
+        assert!(
+            output.contains(expected),
+            "missing {expected:?} in:\n{output}"
+        );
+    }
+    for unexpected in not_contains {
+        assert!(
+            !output.contains(unexpected),
+            "unexpected {unexpected:?} in:\n{output}"
+        );
+    }
+}
+
+#[test_case(&["list-implementors", "axum", "0.8.9", "axum::extract::FromRequestParts"], 20; "axum's and axum-core's implementors")]
+#[test_case(&["list-implementors", "tower", "0.5.2", "tower::Service"], 30; "tower's and tower-service's implementors")]
+#[tokio::test]
+async fn implementors_from_both_crates(args: &[&str], at_least: usize) {
+    let output = run(args).await;
+    let value: serde_json::Value = serde_json::from_str(&output).expect(&output);
+    let found = value["implementors"].as_array().map_or(0, Vec::len);
+    assert!(found > at_least, "{found} implementors in:\n{output}");
+}
