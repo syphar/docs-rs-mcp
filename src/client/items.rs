@@ -78,22 +78,35 @@ pub(crate) fn full_path(docs: &LoadedDocs, path: &rustdoc_types::Path) -> String
 pub(crate) fn type_impls<'a>(
     docs: &'a rustdoc_types::Crate,
     item: &'a rustdoc_types::Item,
-) -> Option<impl Iterator<Item = &'a Impl>> {
+) -> Option<std::vec::IntoIter<&'a Impl>> {
+    let impl_of = |id: &Id| match &docs.index.get(id)?.inner {
+        ItemEnum::Impl(imp) => Some(imp),
+        _ => None,
+    };
     let (ids, is_primitive) = match &item.inner {
         ItemEnum::Struct(s) => (&s.impls, false),
         ItemEnum::Enum(e) => (&e.impls, false),
         ItemEnum::Union(u) => (&u.impls, false),
         // Impls on primitives have `Type::Primitive`/`Slice`/... as `Self`.
         ItemEnum::Primitive(p) => (&p.impls, true),
+        // `impl From<X> for Alias`: rustdoc lists these nowhere but the index.
+        ItemEnum::TypeAlias(_) => {
+            let impls: Vec<_> = docs
+                .index
+                .values()
+                .filter_map(|i| impl_of(&i.id))
+                .filter(|imp| is_type(&imp.for_, item.id))
+                .collect();
+            return Some(impls.into_iter());
+        }
         _ => return None,
     };
-    Some(
-        ids.iter()
-            .filter_map(move |id| match &docs.index.get(id)?.inner {
-                ItemEnum::Impl(imp) if is_primitive || is_type(&imp.for_, item.id) => Some(imp),
-                _ => None,
-            }),
-    )
+    let impls: Vec<_> = ids
+        .iter()
+        .filter_map(impl_of)
+        .filter(|imp| is_primitive || is_type(&imp.for_, item.id))
+        .collect();
+    Some(impls.into_iter())
 }
 
 /// Whether `ty` is the type `id`, or a reference to it.
