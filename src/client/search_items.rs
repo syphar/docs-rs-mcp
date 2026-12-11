@@ -261,10 +261,9 @@ pub(crate) fn external_sources(docs: &LoadedDocs) -> Vec<ExternalSource> {
     out
 }
 
-/// A `pub use ...::*` glob in the searched crate that pulls items from an
-/// external crate. The server doesn't expand these — the caller (typically
-/// an AI) should call `search_items` again against `source_crate` /
-/// `source_version` to enumerate what's reachable through the glob.
+/// A crate re-exported from (`pub use other::*`, `pub use other::module`)
+/// whose docs couldn't be loaded, so search didn't cover it. The caller can
+/// search `source_crate` / `source_version` directly.
 ///
 /// Items from `source_crate` are reachable at `<prefix>::<item_name>`.
 #[derive(Debug, Serialize)]
@@ -321,6 +320,56 @@ pub(crate) fn reexport_info(
 /// come from its `html_root_url` (`https://docs.rs/<package>/<version>/...`).
 /// Without one, the name falls back to the crate's Rust identifier, which is
 /// wrong for packages with dashes (`rmcp_macros` vs `rmcp-macros`).
+/// One crate to search for re-exported items, and where its paths appear in
+/// the crate the search started from.
+#[derive(Debug, PartialEq)]
+pub(crate) struct SourceCrate {
+    pub(crate) krate: String,
+    pub(crate) version: Option<String>,
+    /// `(path in this crate, path in the searched crate)`: `futures_util::future`
+    /// is `futures::future`.
+    pub(crate) mappings: Vec<(String, String)>,
+}
+
+/// Group `sources` by crate, so each is searched once. `map` turns a prefix
+/// into a path of the searched crate; sources it can't map are dropped.
+pub(crate) fn source_crates(
+    sources: Vec<ExternalSource>,
+    map: impl Fn(&str) -> Option<String>,
+) -> Vec<SourceCrate> {
+    let mut out: Vec<SourceCrate> = Vec::new();
+    for source in sources {
+        let Some(prefix) = map(&source.prefix) else {
+            continue;
+        };
+        let mapping = (source.source_path, prefix);
+        match out
+            .iter_mut()
+            .find(|c| c.krate == source.source_crate && c.version == source.source_version)
+        {
+            Some(existing) => existing.mappings.push(mapping),
+            None => out.push(SourceCrate {
+                krate: source.source_crate,
+                version: source.source_version,
+                mappings: vec![mapping],
+            }),
+        }
+    }
+    out
+}
+
+/// `path` of a source crate as a path of the searched crate, through the
+/// first mapping it lies under.
+pub(crate) fn map_path(path: &str, mappings: &[(String, String)]) -> Option<String> {
+    mappings.iter().find_map(|(under, prefix)| {
+        if path == under {
+            return Some(prefix.clone());
+        }
+        let rest = path.strip_prefix(under.as_str())?.strip_prefix("::")?;
+        Some(format!("{prefix}::{rest}"))
+    })
+}
+
 pub(crate) fn external_source(ext: &rustdoc_types::ExternalCrate) -> (String, Option<String>) {
     let parsed = ext.html_root_url.as_deref().and_then(|url| {
         let mut parts = url.strip_prefix("https://docs.rs/")?.split('/');
@@ -540,6 +589,42 @@ mod tests {
             .expect("module");
         assert_eq!(http.source_path, "http");
         Ok(())
+    }
+
+    #[test]
+    fn paths_map_back_through_nested_reexports() {
+        // bevy: `pub use bevy_internal::*;`, which has `pub use bevy_ecs as ecs;`.
+        let source = |prefix: &str, source_path: &str, krate: &str| ExternalSource {
+            prefix: prefix.to_string(),
+            source_path: source_path.to_string(),
+            source_crate: krate.to_string(),
+            source_version: Some("1.0.0".to_string()),
+        };
+        let first = source_crates(
+            vec![source("bevy", "bevy_internal", "bevy_internal")],
+            |p| Some(p.to_string()),
+        );
+        assert_eq!(first[0].mappings, [("bevy_internal".into(), "bevy".into())]);
+
+        let second = source_crates(
+            vec![
+                source("bevy_internal::ecs", "bevy_ecs", "bevy_ecs"),
+                source(
+                    "bevy_internal::ecs::prelude",
+                    "bevy_ecs::prelude",
+                    "bevy_ecs",
+                ),
+                source("elsewhere", "x", "x"),
+            ],
+            |p| map_path(p, &first[0].mappings),
+        );
+        // One search of bevy_ecs covers both of its re-exports.
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            map_path("bevy_ecs::system::Query", &second[0].mappings).as_deref(),
+            Some("bevy::ecs::system::Query")
+        );
+        assert_eq!(map_path("bevy_ecsx::Query", &second[0].mappings), None);
     }
 
     #[test]

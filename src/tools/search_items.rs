@@ -1,7 +1,7 @@
 use crate::{
     client::{get_docs::TargetResolution, search_items},
     context::Context,
-    tools::{DocsArgs, render_response},
+    tools::{DocsArgs, MAX_HOPS, render_response},
     types::rustdoc_types::ItemKind,
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
@@ -40,9 +40,8 @@ struct SearchItemsResult {
     /// Number of matches before `limit` was applied, so callers can tell
     /// whether `items` is complete.
     total_matches: usize,
-    /// Glob re-exports (`pub use ...::*`) that pull from external crates
-    /// the server didn't expand. To enumerate items reachable through these
-    /// globs, call `search_items` again against `source_crate` /
+    /// Crates re-exported from whose docs couldn't be loaded, so their items
+    /// aren't in `items`. Call `search_items` against `source_crate` /
     /// `source_version` (resolve_version first if `source_version` is null).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unexpanded_external_globs: Vec<search_items::UnexpandedExternalGlob>,
@@ -68,39 +67,53 @@ pub(crate) async fn handle(
     let query = args.query.as_deref();
 
     let mut items = search_items::search(&docs, query, args.kind);
-    // Search what this crate re-exports from other crates there, and map the
-    // paths back: `futures_util::future::join_all` is `futures::future::join_all`.
+    // Search the crates this one re-exports from, and theirs in turn (bevy ->
+    // bevy_internal -> bevy_ecs), mapping the paths back:
+    // `futures_util::future::join_all` is `futures::future::join_all`.
     let mut unexpanded_external_globs = Vec::new();
-    for source in search_items::external_sources(&docs) {
-        let Some((other, version)) = args
-            .docs
-            .load_other(
-                context,
-                &source.source_crate,
-                source.source_version.as_deref(),
-            )
-            .await
-        else {
-            unexpanded_external_globs.push(search_items::UnexpandedExternalGlob {
-                prefix: source.prefix,
-                source_crate: source.source_crate,
-                source_version: source.source_version,
-            });
-            continue;
-        };
-        let under_source = format!("{}::", source.source_path);
-        for mut m in search_items::search(&other, query, args.kind) {
-            let Some(rest) = m.path.strip_prefix(&under_source) else {
+    let mut pending =
+        search_items::source_crates(search_items::external_sources(&docs), |p| Some(p.into()));
+    let unexpanded = |source: search_items::SourceCrate| {
+        source
+            .mappings
+            .into_iter()
+            .map(move |(_, prefix)| search_items::UnexpandedExternalGlob {
+                prefix,
+                source_crate: source.krate.clone(),
+                source_version: source.version.clone(),
+            })
+    };
+    for _ in 0..MAX_HOPS {
+        let mut next = Vec::new();
+        for source in pending {
+            let Some((other, version)) = args
+                .docs
+                .load_other(context, &source.krate, source.version.as_deref())
+                .await
+            else {
+                unexpanded_external_globs.extend(unexpanded(source));
                 continue;
             };
-            m.path = format!("{}::{rest}", source.prefix);
-            m.reexport = Some(search_items::Reexport {
-                source_crate: Some(source.source_crate.clone()),
-                source_version: Some(version.to_string()),
-            });
-            items.push(m);
+            for mut m in search_items::search(&other, query, args.kind) {
+                let Some(path) = search_items::map_path(&m.path, &source.mappings) else {
+                    continue;
+                };
+                m.path = path;
+                m.reexport = Some(search_items::Reexport {
+                    source_crate: Some(source.krate.clone()),
+                    source_version: Some(version.to_string()),
+                });
+                items.push(m);
+            }
+            next.extend(search_items::source_crates(
+                search_items::external_sources(&other),
+                |p| search_items::map_path(p, &source.mappings),
+            ));
         }
+        pending = next;
     }
+    // Deeper than `MAX_HOPS`: listed, not searched.
+    unexpanded_external_globs.extend(pending.into_iter().flat_map(unexpanded));
     search_items::sort_matches(query, &mut items);
     items.dedup_by(|a, b| a.path == b.path && a.kind == b.kind);
     let total_matches = items.len();
