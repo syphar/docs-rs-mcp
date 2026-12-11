@@ -18,6 +18,15 @@ pub(crate) struct Implementor {
     pub(crate) signature: String,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct Implementors {
+    /// `true` when other crates can't implement the trait, so this list is
+    /// complete apart from blanket impls.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) sealed: bool,
+    pub(crate) implementors: Vec<Implementor>,
+}
+
 /// List types that implement the trait at `trait_path`.
 ///
 /// Limitations:
@@ -31,8 +40,8 @@ pub(crate) struct Implementor {
 pub(crate) fn list_implementors(
     docs: &LoadedDocs,
     trait_path: &[&str],
-) -> Result<Vec<Implementor>, Error> {
-    let (_id, item) = find_item(docs, trait_path)?;
+) -> Result<Implementors, Error> {
+    let (id, item) = find_item(docs, trait_path)?;
     let ItemEnum::Trait(t) = &item.inner else {
         return Err(Error::wrong_kind(trait_path, "trait"));
     };
@@ -60,7 +69,10 @@ pub(crate) fn list_implementors(
             .cmp(&b.type_path)
             .then_with(|| a.signature.cmp(&b.signature))
     });
-    Ok(out)
+    Ok(Implementors {
+        sealed: docs.importable.is_sealed(&id),
+        implementors: out,
+    })
 }
 
 #[cfg(test)]
@@ -74,7 +86,9 @@ mod tests {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
         let path = ["axum", "handler", "Handler"];
-        let implementors = list_implementors(&docs, &path).expect("Handler trait exists");
+        let implementors = list_implementors(&docs, &path)
+            .expect("Handler trait exists")
+            .implementors;
 
         // axum's Handler has impls (e.g. for F: FnOnce). Don't pin exact names —
         // just confirm we found some implementors.

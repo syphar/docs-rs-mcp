@@ -56,6 +56,9 @@ pub(crate) struct ItemRecord {
     pub(crate) inner: Option<rustdoc_types::ItemEnum>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) deprecation: Option<rustdoc_types::Deprecation>,
+    /// `true` for a trait that other crates can't implement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) sealed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) span: Option<rustdoc_types::Span>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +93,7 @@ pub(crate) fn get_item(
         signature: None,
         inner: None,
         deprecation: item.deprecation.clone(),
+        sealed: docs.importable.is_sealed(&id),
         span: item.span.clone(),
         attrs: item.attrs.clone(),
         docs: None,

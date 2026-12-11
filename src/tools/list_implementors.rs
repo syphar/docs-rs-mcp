@@ -22,7 +22,8 @@ pub(crate) struct ListImplementorsArgs {
 struct ListImplementorsResult {
     #[serde(flatten)]
     target: TargetResolution,
-    implementors: Vec<list_implementors::Implementor>,
+    #[serde(flatten)]
+    implementors: list_implementors::Implementors,
 }
 
 #[tracing::instrument(

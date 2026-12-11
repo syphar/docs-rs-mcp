@@ -415,7 +415,9 @@ mod tests {
     #[tokio::test]
     async fn renders_implementor_headers() -> anyhow::Result<()> {
         let docs_rand = docs_fixture("rand_0.9.2.json.zst").await?;
-        let fill = list_implementors(&docs_rand, &["rand", "Fill"]).expect("Fill exists");
+        let fill = list_implementors(&docs_rand, &["rand", "Fill"])
+            .expect("Fill exists")
+            .implementors;
         let headers: Vec<&str> = fill.iter().map(|i| i.signature.as_str()).collect();
         assert!(headers.contains(&"impl Fill for [bool]"), "{headers:#?}");
         let slice = fill

@@ -17,6 +17,9 @@ pub(crate) struct Match {
     /// the author aliased it that way. Empty when the item has no aliases.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) aliases: Vec<String>,
+    /// `true` when the item is deprecated, or this path to it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) deprecated: bool,
     /// Set when this match was reached via a `pub use` re-export rather than
     /// the item's canonical path. Carries info about where the item originally
     /// lives.
@@ -111,6 +114,7 @@ fn item_matches(
     let new = |name: String, path: String, reexport: bool| Match {
         id: item.id,
         name,
+        deprecated: item.deprecation.is_some() || docs.importable.is_deprecated(&path),
         path,
         kind: item.inner.item_kind().into(),
         aliases: aliases_of(item),
@@ -253,6 +257,7 @@ fn external_reexports(docs: &LoadedDocs) -> impl Iterator<Item = Match> {
                 kind: summary.kind.into(),
                 // Cross-crate items only have a path summary, no attrs.
                 aliases: Vec::new(),
+                deprecated: item.deprecation.is_some(),
                 reexport: Some(Reexport::from_external(ext)),
             }))
         })

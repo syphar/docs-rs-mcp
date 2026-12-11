@@ -15,7 +15,7 @@ use std::{
 use trustfall::FieldValue;
 use trustfall_rustdoc_adapter::{PackageIndex, RustdocAdapter};
 
-const QUERY: &str = r#"
+const PATHS: &str = r#"
 {
     Crate {
         item {
@@ -23,7 +23,20 @@ const QUERY: &str = r#"
                 id @output
                 importable_path {
                     path @output
+                    deprecated @output
                 }
+            }
+        }
+    }
+}"#;
+
+const TRAITS: &str = r#"
+{
+    Crate {
+        item {
+            ... on Trait {
+                id @output
+                unconditionally_sealed @output
             }
         }
     }
@@ -41,14 +54,34 @@ pub(crate) struct ImportablePaths {
     prefixes: HashMap<Id, Vec<String>>,
     /// The module each item sits in.
     parents: HashMap<Id, Id>,
+    /// Paths that are deprecated: the item itself, or a module or re-export
+    /// on the way to it.
+    deprecated: HashSet<String>,
+    /// Traits that other crates can't implement.
+    sealed_traits: HashSet<Id>,
 }
 
 impl ImportablePaths {
     pub(crate) fn new(docs: &Crate) -> Self {
         let mut out = Self::default();
-        for (id, path) in trustfall_paths(docs) {
+        let index = PackageIndex::from_crate(docs);
+        let adapter = RustdocAdapter::new(&index, None);
+        for row in query(&adapter, PATHS) {
+            let (Some(id), Some(path)) =
+                (row_id(&row), row["path"].as_vec_with(FieldValue::as_str))
+            else {
+                continue;
+            };
+            let path = path.join("::");
+            if row["deprecated"].as_bool() == Some(true) {
+                out.deprecated.insert(path.clone());
+            }
             out.by_id.entry(id).or_default().push(path);
         }
+        out.sealed_traits = query(&adapter, TRAITS)
+            .filter(|row| row["unconditionally_sealed"].as_bool() == Some(true))
+            .filter_map(|row| row_id(&row))
+            .collect();
 
         let modules = || {
             docs.index.values().filter_map(|item| match &item.inner {
@@ -164,6 +197,15 @@ impl ImportablePaths {
             .unwrap_or_default()
     }
 
+    pub(crate) fn is_deprecated(&self, path: &str) -> bool {
+        self.deprecated.contains(path)
+    }
+
+    /// Whether other crates are prevented from implementing the trait `id`.
+    pub(crate) fn is_sealed(&self, id: &Id) -> bool {
+        self.sealed_traits.contains(id)
+    }
+
     /// Paths under which the siblings of `child` are visible: where the
     /// module it sits in can be reached, directly or through a glob.
     pub(crate) fn prefixes_of_parent(&self, child: &Id) -> &[String] {
@@ -186,20 +228,82 @@ fn unmodelled(inner: &ItemEnum) -> bool {
     )
 }
 
-fn trustfall_paths(docs: &Crate) -> Vec<(Id, String)> {
-    let index = PackageIndex::from_crate(docs);
-    let adapter = RustdocAdapter::new(&index, None);
-    let rows = trustfall::execute_query(
+type Row = BTreeMap<Arc<str>, FieldValue>;
+
+fn query<'a>(adapter: &'a RustdocAdapter<'a>, query: &str) -> impl Iterator<Item = Row> + 'a {
+    trustfall::execute_query(
         RustdocAdapter::schema(),
-        Arc::new(&adapter),
-        QUERY,
-        BTreeMap::<Arc<str>, FieldValue>::new(),
+        Arc::new(adapter),
+        query,
+        Row::new(),
     )
-    .expect("the query matches the adapter's schema");
-    rows.filter_map(|row| {
-        let id = row["id"].as_str()?.parse().ok()?;
-        let path: Vec<&str> = row["path"].as_vec_with(FieldValue::as_str)?;
-        Some((Id(id), path.join("::")))
-    })
-    .collect()
+    .expect("the query matches the adapter's schema")
+}
+
+fn row_id(row: &Row) -> Option<Id> {
+    Some(Id(row["id"].as_str()?.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        client::{get_item::resolve_items, search_items::search},
+        test_utils::docs_fixture,
+        types::rustdoc_types::ItemKind,
+    };
+    use anyhow::Result;
+
+    #[tokio::test]
+    async fn lists_importable_paths_not_private_module_paths() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let (id, _) = resolve_items(&docs, &["axum", "Json"])[0];
+
+        // The canonical `axum::json::Json` goes through a private module.
+        assert_eq!(
+            docs.importable.of(&id),
+            ["axum::Json", "axum::extract::Json", "axum::response::Json"]
+        );
+        // Still accepted: our own output prints canonical paths.
+        assert_eq!(resolve_items(&docs, &["axum", "json", "Json"])[0].0, id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn path_shared_by_function_and_module_lists_the_module_last() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let kinds: Vec<ItemKind> = resolve_items(&docs, &["axum", "serve"])
+            .into_iter()
+            .map(|(_, item)| item.inner.item_kind().into())
+            .collect();
+        assert_eq!(kinds, [ItemKind::Function, ItemKind::Module]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn type_aliases_are_importable() -> Result<()> {
+        // trustfall's schema has no type aliases; we add them.
+        let docs = docs_fixture("anyhow_1.0.100.json.zst").await?;
+        let (id, _) = resolve_items(&docs, &["anyhow", "Result"])[0];
+        assert_eq!(docs.importable.of(&id), ["anyhow::Result"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sealed_traits() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let sealed = |path: &[&str]| docs.importable.is_sealed(&resolve_items(&docs, path)[0].0);
+        // Has a private `Sealed` supertrait.
+        assert!(sealed(&["axum", "middleware", "IntoMapRequestResult"]));
+        assert!(!sealed(&["axum", "handler", "Handler"]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn items_in_deprecated_modules_are_deprecated() -> Result<()> {
+        let docs = docs_fixture("rand_0.9.2.json.zst").await?;
+        let results = search(&docs, Some("StepRng"), Some(ItemKind::Struct));
+        assert_eq!(results[0].path, "rand::rngs::mock::StepRng");
+        assert!(results[0].deprecated);
+        Ok(())
+    }
 }
