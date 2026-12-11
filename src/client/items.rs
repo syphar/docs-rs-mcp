@@ -1,5 +1,6 @@
 //! Helpers shared by the rustdoc JSON queries.
 
+use crate::client::get_docs::LoadedDocs;
 use rustdoc_types::{Id, Impl, ItemEnum, Type};
 
 /// Follow `pub use` chains to the item they point at. `None` when the chain
@@ -45,10 +46,28 @@ pub(crate) fn path_of(docs: &rustdoc_types::Crate, id: &Id) -> Option<String> {
     docs.paths.get(id).map(|summary| summary.path.join("::"))
 }
 
-/// Canonical path of a referenced type or trait, or the path as written when
+/// The path to show for an item: the shortest one it can be imported by, or
+/// `Type::member` for members. Never rustdoc's canonical path for items of
+/// this crate, which can go through private modules
+/// (`tokio::task::blocking::spawn_blocking`); items of other crates keep
+/// theirs. `None` for items that can't be named from outside the crate.
+pub(crate) fn best_path(docs: &LoadedDocs, id: &Id) -> Option<String> {
+    if let Some(path) = docs.importable.of(id).first() {
+        return Some(path.clone());
+    }
+    if let Some(member) = docs.importable.member_path(id) {
+        return member.map(str::to_string);
+    }
+    docs.paths
+        .get(id)
+        .filter(|summary| summary.crate_id != 0)
+        .map(|summary| summary.path.join("::"))
+}
+
+/// [`best_path`] of a referenced type or trait, or the path as written when
 /// rustdoc doesn't know it.
-pub(crate) fn full_path(docs: &rustdoc_types::Crate, path: &rustdoc_types::Path) -> String {
-    path_of(docs, &path.id).unwrap_or_else(|| path.path.clone())
+pub(crate) fn full_path(docs: &LoadedDocs, path: &rustdoc_types::Path) -> String {
+    best_path(docs, &path.id).unwrap_or_else(|| path.path.clone())
 }
 
 /// Impls of a struct, enum, union or primitive: `impl X for Type` and

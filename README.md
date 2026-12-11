@@ -43,9 +43,10 @@ strings.
 - **Tool descriptions tuned for AI consumers.** Each tool is described in
   the natural-language phrasing an LLM is likely to think in, with negative
   rules ("not for X, use Y instead") to cut down on misuse.
-- **Re-exports handled.** `axum::Router` resolves to its canonical
-  `axum::routing::Router`, and search only lists paths you can actually
-  import. These are worked out by
+- **Re-exports handled.** Every path in a result is one you can import:
+  `axum::routing::Router` is reported as `axum::Router`, and
+  `tokio::task::blocking::spawn_blocking` (a private module) as
+  `tokio::task::spawn_blocking`. These are worked out by
   [`trustfall-rustdoc-adapter`](https://crates.io/crates/trustfall-rustdoc-adapter),
   the engine behind [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks),
   which handles renames, glob imports and items in private modules. It also

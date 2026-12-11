@@ -7,7 +7,7 @@
 //! for which we only know where a `pub use` sits.
 
 use crate::client::items::resolve_through_uses;
-use rustdoc_types::{Crate, Id, ItemEnum, Visibility};
+use rustdoc_types::{Crate, Id, ItemEnum, Type, Visibility};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -59,6 +59,10 @@ pub(crate) struct ImportablePaths {
     deprecated: HashSet<String>,
     /// Traits that other crates can't implement.
     sealed_traits: HashSet<Id>,
+    /// `Parent::name` for methods, associated items and variants, under the
+    /// parent's best path. `None` for members of impls on unnamed types
+    /// (`impl Trait for &mut T`), which can't be looked up by path.
+    members: HashMap<Id, Option<String>>,
 }
 
 impl ImportablePaths {
@@ -164,7 +168,48 @@ impl ImportablePaths {
         for ids in out.by_path.values_mut() {
             ids.sort_by_key(|id| (is_module(id), *id));
         }
+        out.members = out.member_paths(docs);
         out
+    }
+
+    fn member_paths(&self, docs: &Crate) -> HashMap<Id, Option<String>> {
+        let parent_path = |id: &Id| {
+            self.of(id)
+                .first()
+                .cloned()
+                .or_else(|| docs.paths.get(id).map(|summary| summary.path.join("::")))
+        };
+        let mut out: HashMap<Id, Option<String>> = HashMap::new();
+        for item in docs.index.values() {
+            let (parent, members) = match &item.inner {
+                ItemEnum::Trait(t) => (parent_path(&item.id), &t.items),
+                ItemEnum::Enum(e) => (parent_path(&item.id), &e.variants),
+                ItemEnum::Impl(imp) => match &imp.for_ {
+                    Type::ResolvedPath(p) if imp.blanket_impl.is_none() => {
+                        (parent_path(&p.id), &imp.items)
+                    }
+                    _ => (None, &imp.items),
+                },
+                _ => continue,
+            };
+            for id in members {
+                let Some(name) = docs.index.get(id).and_then(|m| m.name.as_deref()) else {
+                    continue;
+                };
+                let path = parent.as_ref().map(|parent| format!("{parent}::{name}"));
+                let entry = out.entry(*id).or_insert(None);
+                if entry.is_none() {
+                    *entry = path;
+                }
+            }
+        }
+        out
+    }
+
+    /// The `Parent::member` path of a method, associated item or variant:
+    /// `None` for other items, `Some(None)` for members that have no path.
+    pub(crate) fn member_path(&self, id: &Id) -> Option<Option<&str>> {
+        self.members.get(id).map(Option::as_deref)
     }
 
     fn collect_prefixes(

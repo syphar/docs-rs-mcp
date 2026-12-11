@@ -1,7 +1,7 @@
 use crate::{
     client::{
         get_docs::LoadedDocs,
-        items::{path_of, type_impls},
+        items::{best_path, type_impls},
         render,
     },
     errors::Error,
@@ -83,7 +83,7 @@ pub(crate) fn get_item(
 ) -> Result<ItemRecord, Error> {
     let (id, item) = find_item(docs, path)?;
 
-    let canonical_path = path_of(docs, &id).unwrap_or_else(|| path.join("::"));
+    let canonical_path = best_path(docs, &id).unwrap_or_else(|| path.join("::"));
 
     let mut record = ItemRecord {
         id,
@@ -280,10 +280,11 @@ mod tests {
     async fn test_canonical_path() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
+        // Canonical paths are accepted, but the shortest importable path is reported.
         let path = ["axum", "routing", "Router"];
         let item = get_item(&docs, &path, Verbosity::Signature).expect("Router exists");
         assert_eq!(item.kind, ItemKind::Struct);
-        assert_eq!(item.path, "axum::routing::Router");
+        assert_eq!(item.path, "axum::Router");
         assert!(item.docs.is_none(), "signature verbosity skips docs");
 
         Ok(())
@@ -297,7 +298,7 @@ mod tests {
         let path = ["axum", "Router"];
         let item = get_item(&docs, &path, Verbosity::Signature).expect("Router via re-export");
         assert_eq!(item.kind, ItemKind::Struct);
-        assert_eq!(item.path, "axum::routing::Router");
+        assert_eq!(item.path, "axum::Router");
 
         Ok(())
     }

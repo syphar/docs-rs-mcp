@@ -2,10 +2,8 @@ use crate::{
     client::{
         get_docs::LoadedDocs,
         get_item::resolve_items,
-        items::{resolve_through_uses, summary_of},
-        search_items::{
-            Reexport, UnexpandedExternalGlob, best_path, external_source, reexport_info,
-        },
+        items::{best_path, resolve_through_uses, summary_of},
+        search_items::{Reexport, UnexpandedExternalGlob, external_source, reexport_info},
     },
     errors::Error,
     types::rustdoc_types::ItemKind,

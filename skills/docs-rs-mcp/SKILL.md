@@ -18,8 +18,8 @@ are, use those instead: same backend, same output. Don't call both.
    dependency of the current project; otherwise resolve it:
    `docs-rs-mcp resolve-version serde latest` (also accepts `1.0`, `^1.2`, ...).
 2. Every other command takes the exact version, never a range.
-3. Item paths are fully qualified, including the crate name. Re-exports
-   resolve to the canonical path.
+3. Item paths are fully qualified, including the crate name. Results report
+   the shortest importable path.
 
 ## Examples
 

@@ -5,9 +5,8 @@ use crate::{
     },
     types::rustdoc_types::ItemKind,
 };
-use rustdoc_types::{Id, ItemEnum, Type};
+use rustdoc_types::{Id, ItemEnum};
 use serde::Serialize;
-use std::collections::HashMap;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Match {
@@ -59,12 +58,11 @@ pub(crate) fn search(
     kind_filter: Option<ItemKind>,
 ) -> Vec<Match> {
     let query_lower = query.map(|q| q.to_lowercase());
-    let member_paths = member_paths(docs);
 
     let items = docs
         .index
         .values()
-        .flat_map(|item| item_matches(docs, &member_paths, item));
+        .flat_map(|item| item_matches(docs, item));
 
     let mut matches: Vec<Match> = items
         .chain(external_reexports(docs))
@@ -85,14 +83,10 @@ pub(crate) fn search(
     matches
 }
 
-/// One match per path the item can be imported by. Paths other than
-/// rustdoc's canonical one are marked as re-exports. Items that can't be
-/// imported are listed under their canonical or `Parent::member` path.
-fn item_matches(
-    docs: &LoadedDocs,
-    member_paths: &HashMap<Id, Option<String>>,
-    item: &rustdoc_types::Item,
-) -> Vec<Match> {
+/// One match per path the item can be imported by, or its `Type::member`
+/// path. Paths other than rustdoc's canonical one are marked as re-exports.
+/// Items that can't be named from outside the crate aren't listed.
+fn item_matches(docs: &LoadedDocs, item: &rustdoc_types::Item) -> Vec<Match> {
     // Re-exports show up as paths of the item they point at.
     if matches!(item.inner, ItemEnum::Use(_)) {
         return Vec::new();
@@ -119,55 +113,18 @@ fn item_matches(
             .collect();
     }
 
-    let path = match (canonical, member_paths.get(&item.id)) {
-        (Some(canonical), _) => Some(canonical),
-        // Members of impls on unnamed types can't be looked up.
-        (None, Some(member_path)) => member_path.clone(),
-        (None, None) => item.name.clone(),
-    };
-    path.map(|path| new(item.name.clone().unwrap_or_default(), path, false))
+    docs.importable
+        .member_path(&item.id)
+        .flatten()
+        .map(|path| {
+            new(
+                item.name.clone().unwrap_or_default(),
+                path.to_string(),
+                false,
+            )
+        })
         .into_iter()
         .collect()
-}
-
-/// The shortest path `id` can be imported by, or its canonical path.
-pub(crate) fn best_path(docs: &LoadedDocs, id: &Id) -> Option<String> {
-    docs.importable
-        .of(id)
-        .first()
-        .cloned()
-        .or_else(|| path_of(docs, id))
-}
-
-/// `Parent::name` paths for methods, associated items and enum variants, which
-/// rustdoc leaves out of `paths`. `get_item` resolves the same form. Members
-/// of impls whose `Self` type has no path (e.g. `&mut T`) map to `None`.
-fn member_paths(docs: &LoadedDocs) -> HashMap<Id, Option<String>> {
-    let mut out = HashMap::new();
-    for item in docs.index.values() {
-        let (parent, members) = match &item.inner {
-            ItemEnum::Trait(t) => (best_path(docs, &item.id), &t.items),
-            ItemEnum::Enum(e) => (best_path(docs, &item.id), &e.variants),
-            ItemEnum::Impl(imp) => match &imp.for_ {
-                Type::ResolvedPath(p) if imp.blanket_impl.is_none() => {
-                    (best_path(docs, &p.id), &imp.items)
-                }
-                _ => (None, &imp.items),
-            },
-            _ => continue,
-        };
-        for id in members {
-            let Some(name) = docs.index.get(id).and_then(|m| m.name.as_deref()) else {
-                continue;
-            };
-            let path = parent.as_ref().map(|parent| format!("{parent}::{name}"));
-            let entry = out.entry(*id).or_insert(None);
-            if entry.is_none() {
-                *entry = path;
-            }
-        }
-    }
-    out
 }
 
 /// Whether the lowercased `query` is in the match's name, path or aliases.
@@ -364,7 +321,7 @@ mod tests {
         assert!(
             matches
                 .iter()
-                .any(|m| m.path == "axum::routing::Router::route"),
+                .any(|m| m.path == "axum::Router::route"),
             "Router::route has a usable path"
         );
         for m in &matches {
@@ -413,7 +370,6 @@ mod tests {
                 "axum::routing::method_routing",
                 "axum::serve",
                 "axum::test_helpers",
-                "test_client",
             ]
         );
 
@@ -470,7 +426,6 @@ mod tests {
                 "axum::handler::Handler",
                 "axum::handler::HandlerWithoutStateExt",
                 "axum::middleware::IntoMapRequestResult",
-                "axum::middleware::map_request::private::Sealed",
                 "axum::response::IntoResponse",
                 "axum::response::IntoResponseParts",
                 "axum::serve::Listener",
