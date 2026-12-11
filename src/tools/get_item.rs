@@ -53,11 +53,16 @@ pub(crate) async fn handle(
     context: &Context,
     args: GetItemArgs,
 ) -> Result<CallToolResult, McpError> {
-    let (docs, record, source) =
+    let (docs, mut record, source) =
         query_following_reexports(context, &args.docs, &args.path, |docs, path| {
             get_item::get_item(docs, path, args.verbosity)
         })
         .await?;
+    // `thiserror::Error` is importable as asked; `thiserror_impl::Error`, its
+    // path in the crate it came from, isn't a dependency of the caller.
+    if source.is_some() {
+        record.path = args.path.clone();
+    }
 
     render_response(GetItemResult {
         target: docs.target_resolution(),

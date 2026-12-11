@@ -5,7 +5,7 @@
 use rustdoc_types::{
     Abi, AssocItemConstraint, AssocItemConstraintKind, Crate, DynTrait, Function, FunctionHeader,
     FunctionPointer, GenericArg, GenericArgs, GenericBound, GenericParamDef, GenericParamDefKind,
-    Generics, Id, Impl, Item, ItemEnum, Path, PreciseCapturingArg, StructKind, Term,
+    Generics, Id, Impl, Item, ItemEnum, MacroKind, Path, PreciseCapturingArg, StructKind, Term,
     TraitBoundModifier, Type, VariantKind, Visibility, WherePredicate,
 };
 
@@ -224,6 +224,20 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
             ty(&st.type_)
         ),
         ItemEnum::Macro(source) => source.clone(),
+        // How it's used, with the helper attributes a derive accepts.
+        ItemEnum::ProcMacro(pm) => match pm.kind {
+            MacroKind::Bang => format!("{name}!(...)"),
+            MacroKind::Attr => format!("#[{name}]"),
+            MacroKind::Derive if pm.helpers.is_empty() => format!("#[derive({name})]"),
+            MacroKind::Derive => format!(
+                "#[derive({name})] // helper attributes: {}",
+                pm.helpers
+                    .iter()
+                    .map(|h| format!("#[{h}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        },
         // Its contents are what `list_module` returns.
         ItemEnum::Module(_) => format!("pub mod {name};"),
         _ => return None,
