@@ -17,7 +17,7 @@ use serde::{
 use serde_reflection::{Samples, Tracer, TracerConfig};
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs::{self, File, FileTimes},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     io::{BufWriter, Write as _},
     marker::PhantomData,
@@ -109,11 +109,7 @@ pub(crate) fn load(json: &Path) -> Option<(rt::Crate, ImportablePaths)> {
     match decoded {
         Ok((docs, importable)) => {
             debug!(path = %path.display(), "loaded cached rustdoc");
-            // Its time marks the last use, for `remove_other_layouts`.
-            let _ = File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(SystemTime::now()));
+            mark_used(&path);
             Some((docs.into(), importable))
         }
         Err(err) => {
@@ -189,6 +185,17 @@ where
     deserializer.deserialize_map(Presized(PhantomData))
 }
 
+/// Set the access time to now: it marks the last use, for
+/// `remove_other_layouts`. Set here because many systems don't update it on
+/// reads (`noatime`, Windows). The modification time stays when the file was
+/// written from the JSON.
+fn mark_used(path: &Path) {
+    let _ = File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_times(FileTimes::new().set_accessed(SystemTime::now())));
+}
+
 /// Write the cache for `json`, through `tmp_dir`, and remove caches of other
 /// layouts next to it. Best effort: failures are logged.
 pub(crate) fn store(json: &Path, tmp_dir: &Path, docs: &rt::Crate, importable: &ImportablePaths) {
@@ -252,9 +259,9 @@ fn remove_caches(sibling: &Path, stem: &str, keep: Option<&str>, unused_for: Opt
             && unused_for.is_none_or(|unused_for| {
                 entry
                     .metadata()
-                    .and_then(|meta| meta.modified())
+                    .and_then(|meta| meta.accessed())
                     .ok()
-                    .and_then(|modified| modified.elapsed().ok())
+                    .and_then(|accessed| accessed.elapsed().ok())
                     .is_some_and(|age| age > unused_for)
             })
         {
@@ -298,19 +305,14 @@ mod tests {
         let (docs, importable) = parse(&json).await?;
         store(&json, dir.path(), &docs, &importable);
         let path = cache_path(&json).unwrap();
-        // Last used long ago, still made from the current JSON.
-        let long_ago = SystemTime::now() - UNUSED_LAYOUT;
-        File::options()
-            .write(true)
-            .open(&json)?
-            .set_modified(long_ago - UNUSED_LAYOUT)?;
-        File::options()
-            .write(true)
-            .open(&path)?
-            .set_modified(long_ago)?;
+        let written = fs::metadata(&path)?.modified()?;
         let (loaded, loaded_paths) = load(&json).expect("cached");
-        let used = fs::metadata(&path)?.modified()?.elapsed()?;
-        assert!(used < Duration::from_secs(60), "loading marks the use");
+        let meta = fs::metadata(&path)?;
+        assert!(
+            meta.accessed()?.elapsed()? < Duration::from_secs(60),
+            "loading marks the use"
+        );
+        assert_eq!(meta.modified()?, written, "the write time stays");
         assert_eq!(loaded, docs, "the whole crate survives");
         assert_eq!(
             loaded_paths.of(&docs.root),
@@ -329,6 +331,28 @@ mod tests {
             .open(&json)?
             .set_modified(later)?;
         assert!(load(&json).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn marking_use_sets_only_the_access_time() -> Result<()> {
+        // Not through `load`: reading the file lets some systems (`relatime`)
+        // update the access time themselves, which would hide a missing call.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cache");
+        fs::write(&path, b"")?;
+        let long_ago = SystemTime::now() - UNUSED_LAYOUT;
+        File::options().write(true).open(&path)?.set_times(
+            FileTimes::new()
+                .set_modified(long_ago)
+                .set_accessed(long_ago),
+        )?;
+
+        mark_used(&path);
+
+        let meta = fs::metadata(&path)?;
+        assert!(meta.accessed()?.elapsed()? < Duration::from_secs(60));
+        assert_eq!(meta.modified()?, long_ago);
         Ok(())
     }
 
@@ -360,7 +384,7 @@ mod tests {
             File::options()
                 .write(true)
                 .open(file)?
-                .set_modified(unused)?;
+                .set_times(FileTimes::new().set_accessed(unused))?;
         }
         store(&json, dir.path(), &docs, &importable);
         assert!(!old_layout.exists(), "an unused old layout is removed");
