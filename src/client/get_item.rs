@@ -96,7 +96,12 @@ pub(crate) fn get_item(
         deprecation: item.deprecation.clone(),
         sealed: docs.importable.is_sealed(&id),
         span: item.span.clone(),
-        attrs: item.attrs.clone(),
+        attrs: item
+            .attrs
+            .iter()
+            .filter(|attr| !is_cfg_trace(attr))
+            .cloned()
+            .collect(),
         docs: None,
         examples: Vec::new(),
     };
@@ -114,6 +119,14 @@ pub(crate) fn get_item(
     }
 
     Ok(record)
+}
+
+/// rustc's record of `#[cfg]`s it already evaluated, with source spans:
+/// `#[attr = CfgTrace([NameValue { name: "feature", ..., span: ... }])]`.
+/// The readable `#[doc(cfg(...))]` next to it says the same.
+fn is_cfg_trace(attr: &rustdoc_types::Attribute) -> bool {
+    matches!(attr, rustdoc_types::Attribute::Other(s)
+        if s.starts_with("#[attr = CfgTrace(") || s.starts_with("#[attr = CfgAttrTrace("))
 }
 
 /// The item at `path`: any path it can be imported by (`axum::Router`),
@@ -320,6 +333,23 @@ mod tests {
     use crate::test_utils::docs_fixture;
     use anyhow::Result;
     use test_case::test_case;
+
+    #[test]
+    fn cfg_trace_attributes_are_noise() {
+        use rustdoc_types::Attribute;
+        assert!(is_cfg_trace(&Attribute::Other(
+            "#[attr = CfgTrace([NameValue { name: \"feature\", span: x }])]".into()
+        )));
+        assert!(is_cfg_trace(&Attribute::Other(
+            "#[attr = CfgAttrTrace([])]".into()
+        )));
+        assert!(!is_cfg_trace(&Attribute::Other(
+            "#[doc(cfg(feature = \"rt\"))]".into()
+        )));
+        assert!(!is_cfg_trace(&Attribute::Other(
+            "#[attr = TrackCaller]".into()
+        )));
+    }
 
     #[tokio::test]
     async fn reexports_from_other_crates_name_the_source() -> Result<()> {
