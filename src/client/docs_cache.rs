@@ -10,11 +10,17 @@
 
 use crate::client::paths::ImportablePaths;
 use rustdoc_types as rt;
+use serde::{
+    Deserialize, Deserializer,
+    de::{MapAccess, Visitor},
+};
 use serde_reflection::{Samples, Tracer, TracerConfig};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     io::{BufWriter, Write as _},
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -91,11 +97,14 @@ pub(crate) fn load(json: &Path) -> Option<(rt::Crate, ImportablePaths)> {
     }
     let decoded = zstd::decode_all(File::open(&path).ok()?)
         .map_err(|err| err.to_string())
-        .and_then(|bytes| postcard::from_bytes(&bytes).map_err(|err| err.to_string()));
+        .and_then(|bytes| {
+            postcard::from_bytes::<(PresizedCrate, ImportablePaths)>(&bytes)
+                .map_err(|err| err.to_string())
+        });
     match decoded {
-        Ok(docs) => {
+        Ok((docs, importable)) => {
             debug!(path = %path.display(), "loaded cached rustdoc");
-            Some(docs)
+            Some((docs.into(), importable))
         }
         Err(err) => {
             warn!(path = %path.display(), %err, "can't read cached rustdoc, removing it");
@@ -103,6 +112,71 @@ pub(crate) fn load(json: &Path) -> Option<(rt::Crate, ImportablePaths)> {
             None
         }
     }
+}
+
+/// `rustdoc_types::Crate` with its fields in the same order, so it reads the
+/// same bytes; only its two large maps are created at their final size.
+/// serde's own `HashMap` caps what it reserves up front, so the index of a
+/// crate like aws-sdk-ec2 grew about ten times, moving every item each time:
+/// a third of loading it. A new field in `Crate` makes `tests::round_trips`
+/// fail: copy it here.
+#[derive(Deserialize)]
+struct PresizedCrate {
+    root: rt::Id,
+    crate_version: Option<String>,
+    includes_private: bool,
+    #[serde(deserialize_with = "presized")]
+    index: HashMap<rt::Id, rt::Item>,
+    #[serde(deserialize_with = "presized")]
+    paths: HashMap<rt::Id, rt::ItemSummary>,
+    external_crates: HashMap<u32, rt::ExternalCrate>,
+    target: rt::Target,
+    format_version: u32,
+}
+
+impl From<PresizedCrate> for rt::Crate {
+    fn from(c: PresizedCrate) -> Self {
+        Self {
+            root: c.root,
+            crate_version: c.crate_version,
+            includes_private: c.includes_private,
+            index: c.index,
+            paths: c.paths,
+            external_crates: c.external_crates,
+            target: c.target,
+            format_version: c.format_version,
+        }
+    }
+}
+
+/// A map reserved for the entry count postcard stores in front of it.
+fn presized<'de, D, K, V>(deserializer: D) -> Result<HashMap<K, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Deserialize<'de> + Eq + std::hash::Hash,
+    V: Deserialize<'de>,
+{
+    struct Presized<K, V>(PhantomData<(K, V)>);
+    impl<'de, K, V> Visitor<'de> for Presized<K, V>
+    where
+        K: Deserialize<'de> + Eq + std::hash::Hash,
+        V: Deserialize<'de>,
+    {
+        type Value = HashMap<K, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+            let mut map = HashMap::with_capacity(access.size_hint().unwrap_or(0));
+            while let Some((key, value)) = access.next_entry()? {
+                map.insert(key, value);
+            }
+            Ok(map)
+        }
+    }
+    deserializer.deserialize_map(Presized(PhantomData))
 }
 
 /// Write the cache for `json`, through `tmp_dir`, and remove caches of other
@@ -204,7 +278,7 @@ mod tests {
         let (docs, importable) = parse(&json).await?;
         store(&json, dir.path(), &docs, &importable);
         let (loaded, loaded_paths) = load(&json).expect("cached");
-        assert_eq!(loaded.index.len(), docs.index.len());
+        assert_eq!(loaded, docs, "the whole crate survives");
         assert_eq!(
             loaded_paths.of(&docs.root),
             importable.of(&docs.root),
