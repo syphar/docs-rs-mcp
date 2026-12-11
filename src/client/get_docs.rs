@@ -230,8 +230,13 @@ async fn fetch_rustdoc_json(
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok());
-        if checked_ago.is_some_and(|ago| ago < MISSING_TTL) {
-            debug!(path = %missing_path.display(), "docs.rs recently had no rustdoc json");
+        // A target missing from a release that has docs only appears with a
+        // rebuild, and the rebuild's new default-target JSON removes the
+        // marker. Without any docs, the build may still be queued: ask again.
+        let has_docs =
+            target.is_some() && fs::try_exists(target_dir.join("default_target.json.zst")).await?;
+        if checked_ago.is_some_and(|ago| has_docs || ago < MISSING_TTL) {
+            debug!(path = %missing_path.display(), "docs.rs had no rustdoc json");
             return Err(Error::VersionNotFound(url(None)?));
         }
     }
@@ -261,7 +266,8 @@ async fn fetch_rustdoc_json(
         // The file is already in place; a crash before the ETag is written
         // only costs one extra download next time.
         Ok(Download::Downloaded { etag }) => {
-            let _ = fs::remove_file(&missing_path).await;
+            // New or rebuilt docs: targets missing before may exist now.
+            remove_missing_markers(&target_dir).await;
             // Parsed from the old JSON; the next load writes a new one.
             let json = target_path.clone();
             spawn_blocking(move || docs_cache::remove(&json))
@@ -285,6 +291,21 @@ async fn fetch_rustdoc_json(
     }
 
     Ok(target_path)
+}
+
+async fn remove_missing_markers(dir: &Path) {
+    let Ok(mut entries) = fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".json.zst.missing")
+        {
+            let _ = fs::remove_file(entry.path()).await;
+        }
+    }
 }
 
 /// Fetch rustdoc JSON for `(krate, version, target)`. On a 404 for the
@@ -851,6 +872,66 @@ mod tests {
             .create();
         fetch_rustdoc_json(env.context(), "missing", &VERSION, LINUX).await?;
         built.assert();
+        assert!(!marker.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_target_is_remembered_until_a_rebuild() -> Result<()> {
+        let mut env = test_env().await?;
+        let default = |env: &mut TestEnv, status: usize, etag: &str| {
+            let url = build_download_url(
+                "missing",
+                "1.0.0",
+                None,
+                Some(rustdoc_types::FORMAT_VERSION),
+            );
+            env.server
+                .mock("GET", url.as_str())
+                .with_status(status)
+                .with_header("etag", etag)
+                .with_body("{}")
+                .create()
+        };
+        // The release has docs, only not for Linux.
+        let mock = default(&mut env, 200, "\"v1\"");
+        let json = fetch_rustdoc_json(env.context(), "missing", &VERSION, None).await?;
+        mock.remove();
+        let asked = not_found(&mut env, 1);
+        let result = fetch_rustdoc_json(env.context(), "missing", &VERSION, LINUX).await;
+        assert!(matches!(result, Err(Error::VersionNotFound(_))));
+        asked.into_iter().for_each(|m| m.remove());
+
+        // Long past the hour, the target still isn't asked for.
+        let marker = json.with_file_name("x86_64-unknown-linux-gnu.json.zst.missing");
+        let long_ago = std::time::SystemTime::now() - REVALIDATE_AFTER - REVALIDATE_AFTER;
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)?
+            .set_modified(long_ago)?;
+        let skipped = not_found(&mut env, 0);
+        let result = fetch_rustdoc_json(env.context(), "missing", &VERSION, LINUX).await;
+        assert!(matches!(result, Err(Error::VersionNotFound(_))));
+        skipped.iter().for_each(|m| m.assert());
+
+        // Unchanged default docs keep the marker; a rebuild removes it.
+        let etag = json.with_file_name("default_target.json.zst.etag");
+        std::fs::File::options()
+            .write(true)
+            .open(&etag)?
+            .set_modified(long_ago)?;
+        let unchanged = default(&mut env, 304, "\"v1\"");
+        fetch_rustdoc_json(env.context(), "missing", &VERSION, None).await?;
+        unchanged.assert();
+        unchanged.remove();
+        assert!(marker.exists());
+        std::fs::File::options()
+            .write(true)
+            .open(&etag)?
+            .set_modified(long_ago)?;
+        let rebuilt = default(&mut env, 200, "\"v2\"");
+        fetch_rustdoc_json(env.context(), "missing", &VERSION, None).await?;
+        rebuilt.assert();
         assert!(!marker.exists());
         Ok(())
     }

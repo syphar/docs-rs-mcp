@@ -59,7 +59,8 @@ Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
   the newest format (`json.zst`), then the crate's default target
   (`target_fallback`). Default target is the build host (`build.rs` →
   `BUILD_TARGET`). Cached files are revalidated by ETag after a week. A 404
-  writes `<target>.json.zst.missing`, which skips the requests for an hour.
+  writes `<target>.json.zst.missing`: it skips the requests for an hour, or
+  until any new download for that release when its default target has docs.
 - Parsed docs plus the path index are cached next to the JSON as zstd'd
   postcard (`client/docs_cache.rs`), named by a hash of their serde layout
   traced with `serde-reflection`. A new enum in `rustdoc-types` makes
