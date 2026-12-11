@@ -1,5 +1,8 @@
 use crate::{
-    client::{get_docs::LoadedDocs, items::path_of},
+    client::{
+        get_docs::LoadedDocs,
+        items::{Relevance, path_of},
+    },
     types::rustdoc_types::ItemKind,
 };
 use rustdoc_types::{Id, ItemEnum, Type};
@@ -71,26 +74,9 @@ pub(crate) fn search(
         })
         .collect();
 
-    // Exact name matches first (same case before other case), then name
-    // prefixes, then everything else.
-    let rank = |m: &Match| {
-        let (Some(query), Some(q)) = (query, query_lower.as_deref()) else {
-            return 0;
-        };
-        let name = m.name.to_lowercase();
-        if m.name == query {
-            0
-        } else if name == q {
-            1
-        } else if name.starts_with(q) {
-            2
-        } else {
-            3
-        }
-    };
     matches.sort_by(|left, right| {
-        rank(left)
-            .cmp(&rank(right))
+        Relevance::of(query, &left.name, &left.path)
+            .cmp(&Relevance::of(query, &right.name, &right.path))
             .then_with(|| left.path.cmp(&right.path))
             .then_with(|| left.kind.cmp(&right.kind))
             .then_with(|| left.id.cmp(&right.id))

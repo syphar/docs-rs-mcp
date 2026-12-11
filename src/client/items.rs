@@ -85,3 +85,66 @@ fn is_type(ty: &Type, id: Id) -> bool {
         _ => false,
     }
 }
+
+/// How well an item named `name` at `path` matches a search for `query`;
+/// lower sorts first. Exact name matches (same case first), then name
+/// prefixes, then the rest; within each, shorter paths first, since the
+/// item at `tokio::task::spawn_blocking` is likelier wanted than a method
+/// at `tokio::runtime::LocalRuntime::spawn_blocking`. Without a query all
+/// items are equal, so listings stay grouped by module.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Relevance {
+    name_match: u8,
+    depth: usize,
+}
+
+impl Relevance {
+    pub(crate) fn of(query: Option<&str>, name: &str, path: &str) -> Self {
+        let Some(query) = query else {
+            return Self {
+                name_match: 0,
+                depth: 0,
+            };
+        };
+        let name_match = match query {
+            query if name == query => 0,
+            query if name.eq_ignore_ascii_case(query) => 1,
+            query if name.to_lowercase().starts_with(&query.to_lowercase()) => 2,
+            _ => 3,
+        };
+        Self {
+            name_match,
+            depth: path.matches("::").count(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Relevance;
+
+    #[test]
+    fn relevance_prefers_name_match_then_short_paths() {
+        let mut paths = [
+            ("spawn_blocking_on", "tokio::task::spawn_blocking_on"),
+            (
+                "spawn_blocking",
+                "tokio::runtime::LocalRuntime::spawn_blocking",
+            ),
+            ("Spawn_Blocking", "x::Spawn_Blocking"),
+            ("spawn_blocking", "tokio::task::spawn_blocking"),
+            ("blocking", "tokio::blocking"),
+        ];
+        paths.sort_by_key(|(name, path)| Relevance::of(Some("spawn_blocking"), name, path));
+        assert_eq!(
+            paths.iter().map(|(_, path)| *path).collect::<Vec<_>>(),
+            [
+                "tokio::task::spawn_blocking",
+                "tokio::runtime::LocalRuntime::spawn_blocking",
+                "x::Spawn_Blocking",
+                "tokio::task::spawn_blocking_on",
+                "tokio::blocking",
+            ]
+        );
+    }
+}
