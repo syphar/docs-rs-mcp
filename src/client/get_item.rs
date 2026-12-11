@@ -47,7 +47,9 @@ pub(crate) struct ItemRecord {
     /// asked for (e.g. asking for `axum::Router` returns `axum::routing::Router`).
     pub(crate) path: String,
     pub(crate) kind: ItemKind,
-    /// Rust source signature for functions and methods; `inner` is omitted then.
+    /// Rust source: the signature of functions, the declaration of structs,
+    /// enums, unions, traits, aliases, constants, statics and macros. `inner`
+    /// is omitted then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) signature: Option<String>,
     /// Structured rustdoc representation — signature, generics, where-clauses,
@@ -106,9 +108,12 @@ pub(crate) fn get_item(
         examples: Vec::new(),
     };
 
-    match (&item.inner, &item.name) {
-        (ItemEnum::Function(f), Some(name)) => record.signature = Some(render::function(name, f)),
-        _ => record.inner = Some(item.inner.clone()),
+    record.signature = match (&item.inner, &item.name) {
+        (ItemEnum::Function(f), Some(name)) => Some(render::function(name, f)),
+        _ => render::declaration(docs, item),
+    };
+    if record.signature.is_none() {
+        record.inner = Some(item.inner.clone());
     }
 
     if matches!(verbosity, Verbosity::Full)

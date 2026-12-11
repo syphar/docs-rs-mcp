@@ -3,9 +3,10 @@
 //! instead of deeply nested JSON.
 
 use rustdoc_types::{
-    Abi, AssocItemConstraint, AssocItemConstraintKind, DynTrait, Function, FunctionHeader,
+    Abi, AssocItemConstraint, AssocItemConstraintKind, Crate, DynTrait, Function, FunctionHeader,
     FunctionPointer, GenericArg, GenericArgs, GenericBound, GenericParamDef, GenericParamDefKind,
-    Generics, Impl, Path, PreciseCapturingArg, Term, TraitBoundModifier, Type, WherePredicate,
+    Generics, Id, Impl, Item, ItemEnum, Path, PreciseCapturingArg, StructKind, Term,
+    TraitBoundModifier, Type, VariantKind, Visibility, WherePredicate,
 };
 
 /// `fn name<..>(..) -> .. where ..`, including `const`/`async`/`unsafe`/`extern`.
@@ -55,6 +56,177 @@ pub(crate) fn impl_header(imp: &Impl) -> String {
     out.push_str(&ty(imp.blanket_impl.as_ref().unwrap_or(&imp.for_)));
     out.push_str(&where_clause(&imp.generics));
     out
+}
+
+/// The declaration of a struct, enum, union, trait, type alias, constant,
+/// static or macro as Rust source: fields and variants are listed, bodies
+/// and private fields are not. `None` for other kinds (modules, impls, ...).
+pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
+    let name = item.name.as_deref()?;
+    let field = |id: &Id| {
+        let field = docs.index.get(id)?;
+        match (&field.inner, &field.visibility) {
+            // Enum variant fields have `Default` visibility: public with the enum.
+            (ItemEnum::StructField(t), Visibility::Public | Visibility::Default) => {
+                Some((field.name.as_deref(), ty(t)))
+            }
+            _ => None,
+        }
+    };
+    // `{ pub a: A, /* private fields */ }`, one per line.
+    let named_fields = |fields: &[Id], stripped: bool, indent: &str| {
+        let mut lines: Vec<String> = fields
+            .iter()
+            .filter_map(field)
+            .map(|(name, t)| format!("{indent}    pub {}: {t},", name.unwrap_or("_")))
+            .collect();
+        if stripped || lines.len() < fields.len() {
+            lines.push(format!("{indent}    /* private fields */"));
+        }
+        format!(" {{\n{}\n{indent}}}", lines.join("\n"))
+    };
+    // `(pub A, _)`: `_` for private or stripped fields.
+    let tuple_fields = |fields: &[Option<Id>], public: &str| {
+        let fields: Vec<String> = fields
+            .iter()
+            .map(|id| match id.as_ref().and_then(field) {
+                Some((_, t)) => format!("{public}{t}"),
+                None => "_".to_string(),
+            })
+            .collect();
+        format!("({})", fields.join(", "))
+    };
+    let decl = match &item.inner {
+        ItemEnum::Struct(s) => {
+            let head = format!("pub struct {name}{}", generic_params(&s.generics));
+            let wc = where_clause(&s.generics);
+            match &s.kind {
+                StructKind::Unit => format!("{head}{wc};"),
+                StructKind::Tuple(fields) => format!("{head}{}{wc};", tuple_fields(fields, "pub ")),
+                StructKind::Plain {
+                    fields,
+                    has_stripped_fields,
+                } => format!(
+                    "{head}{wc}{}",
+                    named_fields(fields, *has_stripped_fields, "")
+                ),
+            }
+        }
+        ItemEnum::Union(u) => format!(
+            "pub union {name}{}{}{}",
+            generic_params(&u.generics),
+            where_clause(&u.generics),
+            named_fields(&u.fields, u.has_stripped_fields, "")
+        ),
+        ItemEnum::Enum(e) => {
+            let mut lines: Vec<String> = e
+                .variants
+                .iter()
+                .filter_map(|id| docs.index.get(id))
+                .filter_map(|v| {
+                    let ItemEnum::Variant(variant) = &v.inner else {
+                        return None;
+                    };
+                    let name = v.name.as_deref()?;
+                    let body = match &variant.kind {
+                        VariantKind::Plain => String::new(),
+                        VariantKind::Tuple(fields) => tuple_fields(fields, ""),
+                        VariantKind::Struct {
+                            fields,
+                            has_stripped_fields,
+                        } => named_fields(fields, *has_stripped_fields, "    ")
+                            .replace("    pub ", "    "),
+                    };
+                    let discriminant = variant
+                        .discriminant
+                        .as_ref()
+                        .map(|d| format!(" = {}", d.expr))
+                        .unwrap_or_default();
+                    Some(format!("    {name}{body}{discriminant},"))
+                })
+                .collect();
+            if e.has_stripped_variants {
+                lines.push("    /* private variants */".to_string());
+            }
+            format!(
+                "pub enum {name}{}{} {{\n{}\n}}",
+                generic_params(&e.generics),
+                where_clause(&e.generics),
+                lines.join("\n")
+            )
+        }
+        ItemEnum::Trait(t) => {
+            let supertraits = if t.bounds.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", bounds(&t.bounds))
+            };
+            let members: Vec<String> = t
+                .items
+                .iter()
+                .filter_map(|id| docs.index.get(id))
+                .filter_map(|member| {
+                    let name = member.name.as_deref()?;
+                    Some(match &member.inner {
+                        ItemEnum::Function(f) => format!("    {};", function(name, f)),
+                        ItemEnum::AssocType {
+                            generics,
+                            bounds: b,
+                            type_,
+                            ..
+                        } => {
+                            let b = if b.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {}", bounds(b))
+                            };
+                            let default = type_.as_ref().map(|t| format!(" = {}", ty(t)));
+                            format!(
+                                "    type {name}{}{b}{}{};",
+                                generic_params(generics),
+                                where_clause(generics),
+                                default.unwrap_or_default()
+                            )
+                        }
+                        ItemEnum::AssocConst { type_, value, .. } => {
+                            let value = value.as_ref().map(|v| format!(" = {v}"));
+                            format!(
+                                "    const {name}: {}{};",
+                                ty(type_),
+                                value.unwrap_or_default()
+                            )
+                        }
+                        _ => return None,
+                    })
+                })
+                .collect();
+            format!(
+                "pub {}{}trait {name}{}{supertraits}{} {{\n{}\n}}",
+                if t.is_unsafe { "unsafe " } else { "" },
+                if t.is_auto { "auto " } else { "" },
+                generic_params(&t.generics),
+                where_clause(&t.generics),
+                members.join("\n")
+            )
+        }
+        ItemEnum::TypeAlias(a) => format!(
+            "pub type {name}{}{} = {};",
+            generic_params(&a.generics),
+            where_clause(&a.generics),
+            ty(&a.type_)
+        ),
+        ItemEnum::Constant { type_, const_ } => {
+            format!("pub const {name}: {} = {};", ty(type_), const_.expr)
+        }
+        ItemEnum::Static(st) => format!(
+            "pub static {}{name}: {};",
+            if st.is_mutable { "mut " } else { "" },
+            ty(&st.type_)
+        ),
+        ItemEnum::Macro(source) => source.clone(),
+        _ => return None,
+    };
+    Some(decl)
 }
 
 /// `<A, B: Bound>`, or empty. `impl Trait` arguments show up as synthetic
@@ -409,6 +581,38 @@ mod tests {
             headers.contains(&expected),
             "{expected} not in {headers:#?}"
         );
+        Ok(())
+    }
+
+    #[test_case(
+        "axum::Router",
+        "pub struct Router<S = ()> {\n    /* private fields */\n}"
+    )]
+    #[test_case(
+        "axum::extract::ws::CloseFrame",
+        "pub struct CloseFrame {\n    pub code: CloseCode,\n    pub reason: Utf8Bytes,\n}"
+    )]
+    #[test_case("axum::extract::Path", "pub struct Path<T>(pub T);")]
+    #[test_case(
+        "axum::extract::ws::Message",
+        "pub enum Message {\n    Text(Utf8Bytes),\n    Binary(crate::body::Bytes),\n    \
+         Ping(crate::body::Bytes),\n    Pong(crate::body::Bytes),\n    Close(Option<CloseFrame>),\n}"
+    )]
+    #[test_case(
+        "axum::handler::Handler",
+        "pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {\n    \
+         type Future: Future<Output = Response> + Send + 'static;\n    \
+         fn call(self, req: Request, state: S) -> Self::Future;\n    \
+         fn layer<L>(self, layer: L) -> Layered<L, Self, T, S> where L: Layer<HandlerService<Self, T, S>> + Clone, L::Service: Service<Request>;\n    \
+         fn with_state(self, state: S) -> HandlerService<Self, T, S>;\n}"
+    )]
+    #[tokio::test]
+    async fn renders_declarations(path: &str, expected: &str) -> anyhow::Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let path: Vec<&str> = path.split("::").collect();
+        let item = get_item(&docs, &path, Verbosity::Signature).expect("item exists");
+        assert_eq!(item.signature.as_deref(), Some(expected));
+        assert!(item.inner.is_none());
         Ok(())
     }
 
