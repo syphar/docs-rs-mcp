@@ -44,7 +44,13 @@ strings.
   the natural-language phrasing an LLM is likely to think in, with negative
   rules ("not for X, use Y instead") to cut down on misuse.
 - **Re-exports handled.** `axum::Router` resolves to its canonical
-  `axum::routing::Router`; trait re-exports across crates are tracked.
+  `axum::routing::Router`, and search only lists paths you can actually
+  import. These are worked out by
+  [`trustfall-rustdoc-adapter`](https://crates.io/crates/trustfall-rustdoc-adapter),
+  the engine behind [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks),
+  which handles renames, glob imports and items in private modules. It also
+  tells us which traits are sealed and which paths are deprecated.
+  Re-exports from other crates point to the source crate and version.
 - **Target awareness.** Defaults to the host's target triple, falls back to
   the crate's docs.rs-default if no build exists for the host. Cfg-gated
   items diverge cleanly.

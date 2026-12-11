@@ -37,7 +37,17 @@ Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
   `get_source.rs` (crate source zip). The rest are pure queries over
   `rustdoc_types::Crate`; `get_item::find_item`/`resolve_item` resolve canonical
   _and_ re-export paths and `Type::member` paths, and `items.rs` holds shared
-  helpers. Return typed `errors::Error`; `From<Error> for ErrorData` maps
+  helpers.
+- **`client/paths.rs`**: which paths each item can be imported by, built once
+  per loaded crate (`LoadedDocs::importable`) with trustfall queries against
+  `trustfall-rustdoc-adapter`, the engine behind cargo-semver-checks. It
+  handles in-crate re-exports, globs and private modules, plus sealed traits and
+  deprecated paths. Our own code adds what its schema lacks: type aliases and
+  primitives, members (`Type::method`), and pointers for re-exports from other
+  crates (the adapter only sees one crate). Its impl edges include impls that
+  only mention a type, so impl and method lookups stay on rustdoc JSON
+  (`items::type_impls`). An adapter panic becomes `Error::RustdocIndex`; there
+  is no fallback resolver. Return typed `errors::Error`; `From<Error> for ErrorData` maps
   network/IO to internal errors and everything else to not-found.
 - **`context.rs`**: config (optional TOML file; `log_dir` unset means no log
   files), the moka caches (resolver: found versions only, 1h; parsed rustdoc
@@ -53,6 +63,9 @@ Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
   upgraded on a `serde_json::Value` in `upgrade_pre_57` before parsing. Some
   docs.rs files are zstd-compressed twice (`open_rustdoc_json` handles it).
   Newer formats are rejected with "Update docs-rs-mcp" (no best-effort parse).
+  A format bump needs both `rustdoc-types` and the matching
+  `trustfall-rustdoc-adapter` major version; every older format goes through
+  the newest adapter after the upgrade (fixtures 46 to 61 test this).
 - Sources: `static.crates.io/crates/<name>/<name>-<ver>.zip`, read in place via
   `get_source::Source` (never unpacked). Cache paths use the crates.io index
   layout (`client::dir_for_crate`); downloads go through `cache_dir/_tmp/`.
