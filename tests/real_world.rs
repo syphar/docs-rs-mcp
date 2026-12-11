@@ -1,14 +1,19 @@
-//! Real CLI calls against docs.rs, through the normal cache. They pin crate
-//! versions, so results only change with our code or a docs.rs rebuild.
-//! A cold cache downloads about 100 crates, among them aws-sdk-ec2 and all
-//! of bevy's.
+//! Real CLI calls against docs.rs, each with its own empty cache dir. They
+//! pin crate versions, so results only change with our code or a docs.rs
+//! rebuild. All cases together download about 100 crates, among them
+//! aws-sdk-ec2 and all of bevy's.
 
 use docs_rs_mcp::{Config, Context, run_command};
 use test_case::test_case;
 
 /// What the CLI prints: the result as JSON, or `error: <message>`.
 async fn run(args: &[&str]) -> String {
-    let context = Context::new(Config::default()).await.unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: cache_dir.path().to_path_buf(),
+        log_dir: None,
+    };
+    let context = Context::new(config).await.unwrap();
     match run_command(&context, args).await {
         Ok(result) => match result.structured_content {
             Some(value) => value.to_string(),

@@ -24,8 +24,8 @@ Tests run offline: `test_utils::test_env()` gives a `Context` whose docs.rs and
 static.crates.io base URLs point at a mockito server; `docs_fixture()` loads
 rustdoc JSON from `tests/fixtures/` (formats 46, 49, 51, 52, 54, 56, 58, 61, plus source zips).
 `tests/real_world.rs` is the exception: real CLI calls (`run_command`) against
-docs.rs on pinned versions, through the normal cache dir (CI caches it; a cold
-run downloads about 100 crates). Add a case there for every bug found on a real
+docs.rs on pinned versions, each case with a fresh temp cache dir (about 100
+crates downloaded per run). Add a case there for every bug found on a real
 crate. Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
 
 ## Architecture
