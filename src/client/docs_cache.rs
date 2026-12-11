@@ -28,10 +28,11 @@ use std::{
 use tracing::{debug, warn};
 
 const EXTENSION: &str = "postcard.zst";
-/// A cache of another layout unused this long belongs to a binary that's
-/// gone. Until then it may still be in use: an installed binary next to a
-/// dev build with a changed path index.
-const UNUSED_LAYOUT: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A cache of another layout unused this long is removed. Until then another
+/// binary may still use it: an installed binary next to a dev build with a
+/// changed path index. Removing it too early only costs that binary one more
+/// parse of the JSON.
+const UNUSED_LAYOUT: Duration = Duration::from_secs(3600);
 
 /// Hash of every struct, field and enum variant that ends up in the file, in
 /// order. `None` when the layout can't be traced: then nothing is cached.
