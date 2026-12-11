@@ -190,19 +190,21 @@ impl ImportablePaths {
     }
 
     fn member_paths(&self, docs: &Crate) -> HashMap<Id, Option<String>> {
-        let parent_path = |id: &Id| {
-            self.of(id)
-                .first()
-                .cloned()
-                .or_else(|| docs.paths.get(id).map(|summary| summary.path.join("::")))
-        };
+        // Members of types and traits that can't be imported (in private
+        // modules) get no path either; their canonical one isn't usable.
+        let parent_path = |id: &Id| self.of(id).first().cloned();
         let mut out: HashMap<Id, Option<String>> = HashMap::new();
         for item in docs.index.values() {
             let (parent, members) = match &item.inner {
                 ItemEnum::Trait(t) => (parent_path(&item.id), &t.items),
                 ItemEnum::Enum(e) => (parent_path(&item.id), &e.variants),
                 ItemEnum::Impl(imp) => match &imp.for_ {
-                    Type::ResolvedPath(p) if imp.blanket_impl.is_none() => {
+                    // Impls on other crates' types (`impl Context for Option`)
+                    // give `core::option::Option::context`, which no lookup
+                    // resolves; the trait's own `Trait::method` covers them.
+                    Type::ResolvedPath(p)
+                        if imp.blanket_impl.is_none() && docs.index.contains_key(&p.id) =>
+                    {
                         (parent_path(&p.id), &imp.items)
                     }
                     _ => (None, &imp.items),
