@@ -13,7 +13,6 @@ pub(crate) struct ListImplsArgs {
     pub(crate) docs: DocsArgs,
     /// Fully-qualified path of the type whose impls to list, including the
     /// crate name (e.g. `"axum::routing::Router"` or `"axum::Router"`).
-    /// Re-export paths are resolved to the canonical type.
     pub(crate) type_path: String,
 }
 

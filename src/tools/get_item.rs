@@ -15,10 +15,9 @@ pub(crate) struct GetItemArgs {
     #[command(flatten)]
     pub(crate) docs: DocsArgs,
     /// Fully-qualified path of the item, including the crate name
-    /// (e.g. `"axum::Router"` or `"axum::routing::Router"`). Re-export paths
-    /// are accepted: `axum::Router` resolves to the canonical
-    /// `axum::routing::Router`. The `path` field on the result is always the
-    /// canonical one.
+    /// (e.g. `"axum::Router"` or `"axum::routing::Router"`). Any path the item
+    /// can be imported or is defined by works. The `path` field on the result
+    /// is the shortest importable one (`axum::Router` for both).
     pub(crate) path: String,
     /// How much detail to return. Defaults to `"full"`.
     ///   - `"signature"`: structured signature only (kind, generics,
