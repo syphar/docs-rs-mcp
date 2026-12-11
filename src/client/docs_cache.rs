@@ -23,10 +23,15 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::{Duration, SystemTime},
 };
 use tracing::{debug, warn};
 
 const EXTENSION: &str = "postcard.zst";
+/// A cache of another layout unused this long belongs to a binary that's
+/// gone. Until then it may still be in use: an installed binary next to a
+/// dev build with a changed path index.
+const UNUSED_LAYOUT: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Hash of every struct, field and enum variant that ends up in the file, in
 /// order. `None` when the layout can't be traced: then nothing is cached.
@@ -104,6 +109,11 @@ pub(crate) fn load(json: &Path) -> Option<(rt::Crate, ImportablePaths)> {
     match decoded {
         Ok((docs, importable)) => {
             debug!(path = %path.display(), "loaded cached rustdoc");
+            // Its time marks the last use, for `remove_other_layouts`.
+            let _ = File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(SystemTime::now()));
             Some((docs.into(), importable))
         }
         Err(err) => {
@@ -204,16 +214,17 @@ pub(crate) fn store(json: &Path, tmp_dir: &Path, docs: &rt::Crate, importable: &
 /// downloaded again.
 pub(crate) fn remove(json: &Path) {
     if let Some(stem) = json_stem(json) {
-        remove_caches(json, stem, None);
+        remove_caches(json, stem, None, None);
     }
 }
 
-/// Caches of the same docs written with another layout: never read again.
+/// Caches of the same docs written with another layout and unused for
+/// `UNUSED_LAYOUT`.
 fn remove_other_layouts(current: &Path) {
     let name = current.file_name().and_then(|n| n.to_str());
     // `<stem>.<fingerprint>.postcard.zst`
     if let Some(stem) = name.and_then(|name| name.split('.').next()) {
-        remove_caches(current, stem, name);
+        remove_caches(current, stem, name, Some(UNUSED_LAYOUT));
     }
 }
 
@@ -222,8 +233,9 @@ fn json_stem(json: &Path) -> Option<&str> {
     json.file_name()?.to_str()?.strip_suffix(".json.zst")
 }
 
-/// Delete `<stem>.*.postcard.zst` next to `sibling`, except `keep`.
-fn remove_caches(sibling: &Path, stem: &str, keep: Option<&str>) {
+/// Delete `<stem>.*.postcard.zst` next to `sibling`, except `keep` and files
+/// used more recently than `unused_for`.
+fn remove_caches(sibling: &Path, stem: &str, keep: Option<&str>, unused_for: Option<Duration>) {
     let Some(entries) = sibling.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
         return;
     };
@@ -237,6 +249,14 @@ fn remove_caches(sibling: &Path, stem: &str, keep: Option<&str>) {
             && name
                 .strip_prefix(stem)
                 .is_some_and(|rest| rest.starts_with('.'))
+            && unused_for.is_none_or(|unused_for| {
+                entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > unused_for)
+            })
         {
             let _ = fs::remove_file(entry.path());
         }
@@ -277,7 +297,20 @@ mod tests {
 
         let (docs, importable) = parse(&json).await?;
         store(&json, dir.path(), &docs, &importable);
+        let path = cache_path(&json).unwrap();
+        // Last used long ago, still made from the current JSON.
+        let long_ago = SystemTime::now() - UNUSED_LAYOUT;
+        File::options()
+            .write(true)
+            .open(&json)?
+            .set_modified(long_ago - UNUSED_LAYOUT)?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(long_ago)?;
         let (loaded, loaded_paths) = load(&json).expect("cached");
+        let used = fs::metadata(&path)?.modified()?.elapsed()?;
+        assert!(used < Duration::from_secs(60), "loading marks the use");
         assert_eq!(loaded, docs, "the whole crate survives");
         assert_eq!(
             loaded_paths.of(&docs.root),
@@ -320,7 +353,17 @@ mod tests {
         let (docs, importable) = parse(&json).await?;
         store(&json, dir.path(), &docs, &importable);
         assert!(path.exists());
-        assert!(!old_layout.exists(), "the old layout is removed");
+        assert!(old_layout.exists(), "another binary may still use it");
+
+        let unused = SystemTime::now() - UNUSED_LAYOUT - UNUSED_LAYOUT;
+        for file in [&old_layout, &other_target] {
+            File::options()
+                .write(true)
+                .open(file)?
+                .set_modified(unused)?;
+        }
+        store(&json, dir.path(), &docs, &importable);
+        assert!(!old_layout.exists(), "an unused old layout is removed");
         assert!(other_target.exists(), "other targets stay");
 
         // A new download removes every cache made from the old JSON.

@@ -184,8 +184,9 @@ download again.
   check again right away.
 - Parsed rustdoc JSON is also stored in a faster binary form next to it
   (`<target>.<layout hash>.postcard.zst`), about three times quicker to load.
-  Each docs-rs-mcp build that changes the stored layout writes new files and
-  removes the old ones; deleting them is always safe.
+  Each docs-rs-mcp build that changes the stored layout writes new files;
+  files of another layout are removed once unused for a week. Deleting them
+  is always safe.
 - No log files are written unless `log_dir` is set in the config file. Then
   all server and CLI processes write JSON lines to one file per day
   (`docs-rs-mcp.<date>.log`, UTC); the newest 30 files are kept. Every line
