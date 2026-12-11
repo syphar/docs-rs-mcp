@@ -76,7 +76,7 @@ fn layout() -> serde_reflection::Result<String> {
 /// `x86_64-unknown-linux-gnu.json.zst` -> `x86_64-unknown-linux-gnu.<fingerprint>.postcard.zst`.
 fn cache_path(json: &Path) -> Option<PathBuf> {
     let fingerprint = FINGERPRINT.as_deref()?;
-    let stem = json.file_name()?.to_str()?.strip_suffix(".json.zst")?;
+    let stem = json_stem(json)?;
     Some(json.with_file_name(format!("{stem}.{fingerprint}.{EXTENSION}")))
 }
 
@@ -126,29 +126,41 @@ pub(crate) fn store(json: &Path, tmp_dir: &Path, docs: &rt::Crate, importable: &
     remove_other_layouts(&path);
 }
 
+/// Remove the caches made from `json`, whatever their layout: it was
+/// downloaded again.
+pub(crate) fn remove(json: &Path) {
+    if let Some(stem) = json_stem(json) {
+        remove_caches(json, stem, None);
+    }
+}
+
 /// Caches of the same docs written with another layout: never read again.
 fn remove_other_layouts(current: &Path) {
-    let (Some(dir), Some(name)) = (
-        current.parent(),
-        current.file_name().and_then(|n| n.to_str()),
-    ) else {
-        return;
-    };
+    let name = current.file_name().and_then(|n| n.to_str());
     // `<stem>.<fingerprint>.postcard.zst`
-    let Some(stem) = name.split('.').next() else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
+    if let Some(stem) = name.and_then(|name| name.split('.').next()) {
+        remove_caches(current, stem, name);
+    }
+}
+
+/// `x86_64-unknown-linux-gnu` for `x86_64-unknown-linux-gnu.json.zst`.
+fn json_stem(json: &Path) -> Option<&str> {
+    json.file_name()?.to_str()?.strip_suffix(".json.zst")
+}
+
+/// Delete `<stem>.*.postcard.zst` next to `sibling`, except `keep`.
+fn remove_caches(sibling: &Path, stem: &str, keep: Option<&str>) {
+    let Some(entries) = sibling.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
         return;
     };
     for entry in entries.flatten() {
-        let other = entry.file_name();
-        let Some(other) = other.to_str() else {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
             continue;
         };
-        if other != name
-            && other.ends_with(EXTENSION)
-            && other
+        if Some(name) != keep
+            && name.ends_with(EXTENSION)
+            && name
                 .strip_prefix(stem)
                 .is_some_and(|rest| rest.starts_with('.'))
         {
@@ -235,6 +247,12 @@ mod tests {
         store(&json, dir.path(), &docs, &importable);
         assert!(path.exists());
         assert!(!old_layout.exists(), "the old layout is removed");
+        assert!(other_target.exists(), "other targets stay");
+
+        // A new download removes every cache made from the old JSON.
+        fs::write(&old_layout, b"")?;
+        remove(&json);
+        assert!(!path.exists() && !old_layout.exists());
         assert!(other_target.exists(), "other targets stay");
         Ok(())
     }

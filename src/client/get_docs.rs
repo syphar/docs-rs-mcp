@@ -240,9 +240,18 @@ async fn fetch_rustdoc_json(
         }
         // The file is already in place; a crash before the ETag is written
         // only costs one extra download next time.
-        Ok(Download::Downloaded { etag: Some(etag) }) => fs::write(&etag_path, etag).await?,
-        Ok(Download::Downloaded { etag: None }) => {
-            let _ = fs::remove_file(&etag_path).await;
+        Ok(Download::Downloaded { etag }) => {
+            // Parsed from the old JSON; the next load writes a new one.
+            let json = target_path.clone();
+            spawn_blocking(move || docs_cache::remove(&json))
+                .await
+                .map_err(anyhow::Error::from)?;
+            match etag {
+                Some(etag) => fs::write(&etag_path, etag).await?,
+                None => {
+                    let _ = fs::remove_file(&etag_path).await;
+                }
+            }
         }
         // Offline or docs.rs trouble: the cached copy is better than nothing.
         Err(err) if cached => warn!(?err, "can't revalidate cached rustdoc json, using it"),
@@ -661,6 +670,13 @@ mod tests {
         Ok(())
     }
 
+    /// A parsed-docs cache file next to `json`, as `docs_cache` names them.
+    fn parsed_cache(json: &Path) -> Result<PathBuf> {
+        let parsed = json.with_file_name("default_target.0123456789abcdef.postcard.zst");
+        std::fs::write(&parsed, b"")?;
+        Ok(parsed)
+    }
+
     fn etag_of(path: &Path) -> String {
         std::fs::read_to_string(path.with_file_name("default_target.json.zst.etag")).unwrap()
     }
@@ -679,6 +695,7 @@ mod tests {
     async fn not_modified_keeps_the_cached_file() -> Result<()> {
         let mut env = test_env().await?;
         let cached = cache_v1(&mut env).await?;
+        let parsed = parsed_cache(&cached)?;
         expire(&cached)?;
         let mock = env
             .server
@@ -692,6 +709,7 @@ mod tests {
         mock.assert();
         assert_eq!(std::fs::read_to_string(&path)?, "one");
         assert_eq!(etag_of(&path), "\"v1\"");
+        assert!(parsed.exists(), "unchanged docs keep their parsed cache");
         Ok(())
     }
 
@@ -699,6 +717,7 @@ mod tests {
     async fn rebuilt_docs_replace_the_cached_file() -> Result<()> {
         let mut env = test_env().await?;
         let cached = cache_v1(&mut env).await?;
+        let parsed = parsed_cache(&cached)?;
         expire(&cached)?;
         let mock = env
             .server
@@ -713,6 +732,7 @@ mod tests {
         mock.assert();
         assert_eq!(std::fs::read_to_string(&path)?, "two");
         assert_eq!(etag_of(&path), "\"v2\"");
+        assert!(!parsed.exists(), "the parsed cache of the old docs is gone");
         Ok(())
     }
 
