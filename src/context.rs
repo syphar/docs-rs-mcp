@@ -36,7 +36,7 @@ const RUSTDOC_CACHE_IDLE: Duration = Duration::from_secs(30 * 60);
 /// writes to them.
 const STALE_TMP_FILE: Duration = Duration::from_secs(24 * 3600);
 
-pub(crate) struct Context {
+pub struct Context {
     config: Config,
     /// Base URL of docs.rs. Only tests point it elsewhere.
     pub(crate) docs_rs_server: Url,
@@ -49,7 +49,7 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    pub(crate) async fn new(config: Config) -> Result<Self> {
+    pub async fn new(config: Config) -> Result<Self> {
         fs::create_dir_all(&config.cache_dir).await?;
         let tmp_dir = config.cache_dir.join(TMP_DIR);
         fs::create_dir_all(&tmp_dir).await?;
@@ -70,7 +70,7 @@ impl Context {
             config,
         })
     }
-    pub(crate) fn config(&self) -> &Config {
+    pub fn config(&self) -> &Config {
         &self.config
     }
 
@@ -106,12 +106,12 @@ async fn remove_stale_tmp_files(tmp_dir: &Path) {
 
 /// Settings from the config file, falling back to the defaults below.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Config {
+pub struct Config {
     /// Directory for cached rustdoc JSON and manifests.
-    pub(crate) cache_dir: PathBuf,
+    pub cache_dir: PathBuf,
     /// Directory for rolling log files. No log files without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) log_dir: Option<PathBuf>,
+    pub log_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
