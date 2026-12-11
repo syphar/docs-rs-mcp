@@ -55,5 +55,5 @@ pub(crate) fn fixture(path: impl AsRef<Path>) -> Result<PathBuf> {
 pub(crate) async fn docs_fixture(path: impl AsRef<Path>) -> Result<LoadedDocs> {
     let path = fixture(path)?;
 
-    LoadedDocs::new(parse_rustdoc_json(&path).await?, None, None, false).await
+    Ok(LoadedDocs::new(parse_rustdoc_json(&path).await?, None, None, false).await?)
 }

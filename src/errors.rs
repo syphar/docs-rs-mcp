@@ -46,6 +46,17 @@ pub(crate) enum Error {
         source_version: Option<String>,
     },
 
+    /// trustfall-rustdoc-adapter panicked while indexing the crate.
+    #[error(
+        "can't work out the import paths of {krate} {version}: trustfall-rustdoc-adapter \
+         failed on its rustdoc JSON ({message}). Please report this to docs-rs-mcp."
+    )]
+    RustdocIndex {
+        krate: String,
+        version: String,
+        message: String,
+    },
+
     #[error("http error: {0}")]
     Http(Arc<reqwest::Error>),
 
@@ -81,7 +92,7 @@ impl Error {
 impl From<Error> for ErrorData {
     fn from(value: Error) -> Self {
         match value {
-            Error::Http(_) | Error::Io(_) | Error::Other(_) => {
+            Error::Http(_) | Error::Io(_) | Error::Other(_) | Error::RustdocIndex { .. } => {
                 ErrorData::internal_error(value.to_string(), None)
             }
             _ => ErrorData::resource_not_found(value.to_string(), None),

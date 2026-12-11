@@ -55,20 +55,28 @@ pub(crate) struct TargetResolution {
 }
 
 impl LoadedDocs {
-    /// Builds the path index, off the async runtime.
+    /// Builds the path index, off the async runtime. A panic in
+    /// trustfall-rustdoc-adapter becomes `Error::RustdocIndex`.
     pub(crate) async fn new(
         docs: rustdoc_types::Crate,
         requested_target: Option<String>,
         resolved_target: Option<String>,
         target_fallback: bool,
-    ) -> Result<Self> {
+    ) -> Result<Self, Error> {
+        let krate = docs.paths.get(&docs.root).map(|root| root.path.join("::"));
+        let version = docs.crate_version.clone();
         let (docs, importable) = spawn_blocking(move || {
             let started = std::time::Instant::now();
             let importable = ImportablePaths::new(&docs);
             debug!(items = docs.index.len(), elapsed = ?started.elapsed(), "built path index");
             (docs, importable)
         })
-        .await?;
+        .await
+        .map_err(|err| Error::RustdocIndex {
+            krate: krate.unwrap_or_default(),
+            version: version.unwrap_or_default(),
+            message: panic_message(err),
+        })?;
         Ok(Self {
             docs,
             importable,
@@ -85,6 +93,19 @@ impl LoadedDocs {
             target_fallback: self.target_fallback,
         }
     }
+}
+
+/// The message a panicking task was given, or a generic one.
+fn panic_message(err: tokio::task::JoinError) -> String {
+    if !err.is_panic() {
+        return err.to_string();
+    }
+    let panic = err.into_panic();
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panicked".to_string())
 }
 
 /// Decompressed contents of a cached rustdoc JSON file. Some builds on docs.rs
@@ -475,6 +496,14 @@ mod tests {
 
         assert_eq!(docs.paths[&docs.root].path, vec!["axum"]);
         Ok(())
+    }
+
+    #[tokio::test]
+    #[test_case(|| panic!("glob-imported item had no name"), "glob-imported item had no name")]
+    #[test_case(|| panic!("{} had no name", "typedef"), "typedef had no name")]
+    async fn panic_message_is_readable(task: fn(), expected: &str) {
+        let err = spawn_blocking(task).await.unwrap_err();
+        assert_eq!(panic_message(err), expected);
     }
 
     #[tokio::test]
