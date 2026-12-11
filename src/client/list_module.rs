@@ -108,7 +108,7 @@ fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) ->
                         kind: resolved.inner.item_kind().into(),
                         summary: summary_of(resolved),
                         deprecated: resolved.deprecation.is_some(),
-                        reexport: Some(reexport_info(docs, resolved)),
+                        reexport: reexport_info(docs, resolved),
                     })
                 }
                 None => {
@@ -202,10 +202,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing entry {name} ({kind:?})"))
         };
 
-        // Internal re-export: axum::routing::Router → axum::Router.
+        // Re-exports within the crate (axum::routing::Router → axum::Router)
+        // carry no `reexport`: there is nothing to look up elsewhere.
         let router = by_name("Router", ItemKind::Struct);
-        let rx = router.reexport.as_ref().expect("Router is a re-export");
-        assert!(rx.source_crate.is_none(), "internal: source_crate is None");
+        assert!(router.reexport.is_none());
 
         // External re-export from axum_core; source_crate is the docs.rs package name.
         let request_ext = by_name("RequestExt", ItemKind::Trait);

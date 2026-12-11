@@ -98,7 +98,7 @@ fn item_matches(docs: &LoadedDocs, item: &rustdoc_types::Item) -> Vec<Match> {
         path,
         kind: item.inner.item_kind().into(),
         aliases: aliases_of(item),
-        reexport: reexport.then(|| reexport_info(docs, item)),
+        reexport: reexport.then(|| reexport_info(docs, item)).flatten(),
     };
     let canonical = path_of(docs, &item.id);
 
@@ -275,14 +275,14 @@ pub(crate) fn unexpanded_external_globs(docs: &LoadedDocs) -> Vec<UnexpandedExte
     result
 }
 
-pub(crate) fn reexport_info(docs: &rustdoc_types::Crate, target: &rustdoc_types::Item) -> Reexport {
-    if target.crate_id == 0 {
-        return Reexport {
-            source_crate: None,
-            source_version: None,
-        };
-    }
-    Reexport::from_external(docs.external_crates.get(&target.crate_id))
+/// Where a re-exported item comes from; `None` for items of this crate, where
+/// it would say nothing.
+pub(crate) fn reexport_info(
+    docs: &rustdoc_types::Crate,
+    target: &rustdoc_types::Item,
+) -> Option<Reexport> {
+    (target.crate_id != 0)
+        .then(|| Reexport::from_external(docs.external_crates.get(&target.crate_id)))
 }
 
 /// Package name and version of an external crate, for docs.rs lookups. Both
