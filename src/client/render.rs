@@ -388,7 +388,10 @@ pub(crate) fn ty(t: &Type) -> String {
 
 fn path(p: &Path) -> String {
     let args = p.args.as_deref().map(generic_args).unwrap_or_default();
-    format!("{}{args}", p.path)
+    // Paths from macro expansions (`#[derive(Debug)]`) start with `$crate::`,
+    // which isn't valid outside the macro: `$crate::fmt::Formatter`.
+    let path = p.path.strip_prefix("$crate::").unwrap_or(&p.path);
+    format!("{path}{args}")
 }
 
 fn generic_args(args: &GenericArgs) -> String {
@@ -629,6 +632,22 @@ mod tests {
         let item = get_item(&docs, &path, Verbosity::Signature).expect("item exists");
         assert_eq!(item.signature.as_deref(), Some(expected));
         assert!(item.inner.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn drops_crate_placeholder_from_macro_expansions() -> anyhow::Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let methods = crate::client::list_methods::list_methods(&docs, &["axum", "Json"])
+            .expect("Json exists");
+        let fmt = methods
+            .iter()
+            .find(|m| m.name == "fmt")
+            .expect("derived Debug");
+        assert_eq!(
+            fmt.signature,
+            "fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result"
+        );
         Ok(())
     }
 
