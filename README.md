@@ -176,6 +176,10 @@ download again.
   Files left there by a killed process are deleted after a day.
 - Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)
   once a week, since docs.rs rebuilds docs of existing releases.
+- When docs.rs has no rustdoc JSON for a release and target, that is
+  remembered for an hour (`<target>.json.zst.missing`), so a crate built only
+  for its own default target or a failed build isn't asked for on every call.
+  Delete the file to check again right away.
 - Parsed rustdoc JSON is also stored in a faster binary form next to it
   (`<target>.<layout hash>.postcard.zst`), about three times quicker to load.
   Each docs-rs-mcp build that changes the stored layout writes new files and

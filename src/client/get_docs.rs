@@ -24,6 +24,10 @@ pub(crate) const SUPPORTED_FORMAT_VERSIONS: RangeInclusive<u32> =
 /// How long a cached rustdoc JSON file is used before it's revalidated with
 /// docs.rs.
 const REVALIDATE_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How long a 404 for a release's rustdoc JSON is remembered. It only changes
+/// when docs.rs builds or rebuilds the release, which can be right after
+/// it's published.
+const MISSING_TTL: Duration = Duration::from_secs(3600);
 
 #[derive(Debug)]
 pub(crate) struct LoadedDocs {
@@ -189,6 +193,10 @@ async fn fetch_rustdoc_json(
     let file_name = target.unwrap_or("default_target");
     let target_path = target_dir.join(format!("{file_name}.json.zst"));
     let etag_path = target_dir.join(format!("{file_name}.json.zst.etag"));
+    // docs.rs had no JSON for this target when last asked: every load would
+    // otherwise repeat the requests (crates built only for their own default
+    // target, builds that failed).
+    let missing_path = target_dir.join(format!("{file_name}.json.zst.missing"));
 
     // docs.rs rebuilds docs of existing releases, so a cached file is
     // revalidated with its stored ETag once the ETag file's mtime (the last
@@ -209,7 +217,6 @@ async fn fetch_rustdoc_json(
         None
     };
 
-    fs::create_dir_all(&target_dir).await?;
     let url = |format_version| {
         context
             .docs_rs_server
@@ -217,6 +224,19 @@ async fn fetch_rustdoc_json(
             .context("can't build download url")
     };
 
+    if !cached {
+        let checked_ago = fs::metadata(&missing_path)
+            .await
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok());
+        if checked_ago.is_some_and(|ago| ago < MISSING_TTL) {
+            debug!(path = %missing_path.display(), "docs.rs recently had no rustdoc json");
+            return Err(Error::VersionNotFound(url(None)?));
+        }
+    }
+
+    fs::create_dir_all(&target_dir).await?;
     // docs.rs can keep several formats per build. Prefer the one our
     // `rustdoc_types` was made for, and fall back to the newest it has.
     let pinned = url(Some(rustdoc_types::FORMAT_VERSION))?;
@@ -241,6 +261,7 @@ async fn fetch_rustdoc_json(
         // The file is already in place; a crash before the ETag is written
         // only costs one extra download next time.
         Ok(Download::Downloaded { etag }) => {
+            let _ = fs::remove_file(&missing_path).await;
             // Parsed from the old JSON; the next load writes a new one.
             let json = target_path.clone();
             spawn_blocking(move || docs_cache::remove(&json))
@@ -255,6 +276,11 @@ async fn fetch_rustdoc_json(
         }
         // Offline or docs.rs trouble: the cached copy is better than nothing.
         Err(err) if cached => warn!(?err, "can't revalidate cached rustdoc json, using it"),
+        // Only a real 404 is remembered; network errors are retried.
+        Err(err @ Error::VersionNotFound(_)) => {
+            fs::write(&missing_path, b"").await?;
+            return Err(err);
+        }
         Err(err) => return Err(err),
     }
 
@@ -768,6 +794,64 @@ mod tests {
 
         mock.assert();
         assert_eq!(std::fs::read_to_string(&path)?, "one");
+        Ok(())
+    }
+
+    const LINUX: Option<&str> = Some("x86_64-unknown-linux-gnu");
+
+    /// 404 mocks for both formats of `missing`'s Linux build.
+    fn not_found(env: &mut TestEnv, expect: usize) -> Vec<mockito::Mock> {
+        [Some(rustdoc_types::FORMAT_VERSION), None]
+            .into_iter()
+            .map(|format| {
+                let url = build_download_url("missing", "1.0.0", LINUX, format);
+                env.server
+                    .mock("GET", url.as_str())
+                    .with_status(404)
+                    .expect(expect)
+                    .create()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn missing_docs_are_remembered_for_a_while() -> Result<()> {
+        let mut env = test_env().await?;
+
+        let asked = not_found(&mut env, 1);
+        let result = fetch_rustdoc_json(env.context(), "missing", &VERSION, LINUX).await;
+        assert!(matches!(result, Err(Error::VersionNotFound(_))));
+        asked.iter().for_each(|m| m.assert());
+        asked.into_iter().for_each(|m| m.remove());
+
+        // Within the hour: no request.
+        let skipped = not_found(&mut env, 0);
+        let result = fetch_rustdoc_json(env.context(), "missing", &VERSION, LINUX).await;
+        assert!(matches!(result, Err(Error::VersionNotFound(_))));
+        skipped.iter().for_each(|m| m.assert());
+        skipped.into_iter().for_each(|m| m.remove());
+
+        // Later, docs.rs has built it: the download clears the marker.
+        let marker = dir_for_crate(&env.context().config().cache_dir, "missing", "1.0.0")
+            .join("x86_64-unknown-linux-gnu.json.zst.missing");
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)?
+            .set_modified(std::time::SystemTime::now() - MISSING_TTL - MISSING_TTL)?;
+        let url = build_download_url(
+            "missing",
+            "1.0.0",
+            LINUX,
+            Some(rustdoc_types::FORMAT_VERSION),
+        );
+        let built = env
+            .server
+            .mock("GET", url.as_str())
+            .with_body("{}")
+            .create();
+        fetch_rustdoc_json(env.context(), "missing", &VERSION, LINUX).await?;
+        built.assert();
+        assert!(!marker.exists());
         Ok(())
     }
 
