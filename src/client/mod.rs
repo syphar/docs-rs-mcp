@@ -1,5 +1,6 @@
 pub(crate) mod changelog;
 pub(crate) mod crate_metadata;
+pub(crate) mod docs_cache;
 pub(crate) mod find_examples;
 pub(crate) mod get_docs;
 pub(crate) mod get_item;

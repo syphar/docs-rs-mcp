@@ -59,6 +59,10 @@ Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
   the newest format (`json.zst`), then the crate's default target
   (`target_fallback`). Default target is the build host (`build.rs` →
   `BUILD_TARGET`). Cached files are revalidated by ETag after a week.
+- Parsed docs plus the path index are cached next to the JSON as zstd'd
+  postcard (`client/docs_cache.rs`), named by a hash of their serde layout
+  traced with `serde-reflection`. A new enum in `rustdoc-types` makes
+  `docs_cache::tests::layout_is_traceable` fail: add it to `layout()`.
 - Formats: `SUPPORTED_FORMAT_VERSIONS` in `get_docs.rs`; older formats are
   upgraded on a `serde_json::Value` in `upgrade_pre_57` before parsing. Some
   docs.rs files are zstd-compressed twice (`open_rustdoc_json` handles it).

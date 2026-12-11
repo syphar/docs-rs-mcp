@@ -176,6 +176,10 @@ download again.
   Files left there by a killed process are deleted after a day.
 - Cached rustdoc JSON is revalidated with docs.rs (ETag, conditional GET)
   once a week, since docs.rs rebuilds docs of existing releases.
+- Parsed rustdoc JSON is also stored in a faster binary form next to it
+  (`<target>.<layout hash>.postcard.zst`), about three times quicker to load.
+  Each docs-rs-mcp build that changes the stored layout writes new files and
+  removes the old ones; deleting them is always safe.
 - No log files are written unless `log_dir` is set in the config file. Then
   all server and CLI processes write JSON lines to one file per day
   (`docs-rs-mcp.<date>.log`, UTC); the newest 30 files are kept. Every line

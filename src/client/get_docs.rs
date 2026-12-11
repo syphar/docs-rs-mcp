@@ -1,5 +1,5 @@
 use crate::{
-    client::{Download, dir_for_crate, download, paths::ImportablePaths},
+    client::{Download, dir_for_crate, docs_cache, download, paths::ImportablePaths},
     context::{Context, DocsKey},
     errors::Error,
 };
@@ -84,6 +84,22 @@ impl LoadedDocs {
             resolved_target,
             target_fallback,
         })
+    }
+
+    /// Docs and path index from the docs cache, built earlier by `new`.
+    fn from_cache(
+        (docs, importable): (rustdoc_types::Crate, ImportablePaths),
+        requested_target: Option<String>,
+        resolved_target: Option<String>,
+        target_fallback: bool,
+    ) -> Self {
+        Self {
+            docs,
+            importable,
+            requested_target,
+            resolved_target,
+            target_fallback,
+        }
     }
 
     pub(crate) fn target_resolution(&self) -> TargetResolution {
@@ -279,16 +295,38 @@ pub(crate) async fn get_docs(
             // tokenizing the whole file a second time. If parsing fails we fall
             // back to reading just the version, which lets us report an
             // unsupported-version error precisely instead of a raw parse error.
+            let cached = {
+                let path = path.clone();
+                spawn_blocking(move || docs_cache::load(&path))
+                    .await
+                    .map_err(anyhow::Error::from)?
+            };
+            if let Some(cached) = cached {
+                return Ok(Arc::new(LoadedDocs::from_cache(
+                    cached,
+                    target.map(str::to_string),
+                    resolved_target,
+                    target_fallback,
+                )));
+            }
             match parse_rustdoc_json(&path).await {
                 Ok(docs) if SUPPORTED_FORMAT_VERSIONS.contains(&docs.format_version) => {
-                    let docs = LoadedDocs::new(
-                        docs,
-                        target.map(str::to_string),
-                        resolved_target,
-                        target_fallback,
-                    )
-                    .await?;
-                    Ok(Arc::new(docs))
+                    let docs = Arc::new(
+                        LoadedDocs::new(
+                            docs,
+                            target.map(str::to_string),
+                            resolved_target,
+                            target_fallback,
+                        )
+                        .await?,
+                    );
+                    let (stored, tmp_dir) = (docs.clone(), context.tmp_dir());
+                    spawn_blocking(move || {
+                        docs_cache::store(&path, &tmp_dir, &stored.docs, &stored.importable);
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)?;
+                    Ok(docs)
                 }
                 Ok(docs) => Err(Error::unsupported_format(
                     krate,

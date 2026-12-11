@@ -42,7 +42,9 @@ const TRAITS: &str = r#"
     }
 }"#;
 
-#[derive(Debug, Default)]
+/// Stored in `docs_cache` together with the docs: a change to these fields
+/// changes the cache's layout fingerprint, so old files aren't misread.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ImportablePaths {
     /// Shortest path first.
     by_id: HashMap<Id, Vec<String>>,

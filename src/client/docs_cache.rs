@@ -1,0 +1,241 @@
+//! Parsed rustdoc JSON and its path index, stored as postcard next to the
+//! JSON. Reading it is about three times faster than parsing the JSON, and
+//! skips building the path index; the CLI loads every crate again per call.
+//!
+//! Postcard stores values without field names, so a file is only readable
+//! with the exact layout it was written with. The file name carries a
+//! fingerprint of that layout, traced from the types' serde implementations,
+//! so any change to them (a `rustdoc-types` bump, a new field in the path
+//! index) writes a new file instead of misreading an old one.
+
+use crate::client::paths::ImportablePaths;
+use rustdoc_types as rt;
+use serde_reflection::{Samples, Tracer, TracerConfig};
+use std::{
+    fs::{self, File},
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    io::{BufWriter, Write as _},
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+use tracing::{debug, warn};
+
+const EXTENSION: &str = "postcard.zst";
+
+/// Hash of every struct, field and enum variant that ends up in the file, in
+/// order. `None` when the layout can't be traced: then nothing is cached.
+static FINGERPRINT: LazyLock<Option<String>> = LazyLock::new(|| match layout() {
+    Ok(layout) => {
+        // Only needs to be stable for one binary: a different hash after a
+        // Rust update only means reading the JSON once more.
+        let mut hasher = DefaultHasher::new();
+        layout.hash(&mut hasher);
+        Some(format!("{:016x}", hasher.finish()))
+    }
+    Err(err) => {
+        warn!(%err, "can't trace the rustdoc cache layout, not caching");
+        None
+    }
+});
+
+/// The traced layout of what's stored, as text.
+fn layout() -> serde_reflection::Result<String> {
+    let mut tracer = Tracer::new(TracerConfig::default());
+    // Each enum has to be traced on its own to see all its variants. A new
+    // enum in rustdoc-types makes `registry()` fail, and
+    // `tests::layout_is_traceable` with it.
+    macro_rules! enums {
+        ($($ty:ty),* $(,)?) => { $( tracer.trace_simple_type::<$ty>()?; )* };
+    }
+    enums!(
+        rt::Abi,
+        rt::AssocItemConstraintKind,
+        rt::Attribute,
+        rt::GenericArg,
+        rt::GenericArgs,
+        rt::GenericBound,
+        rt::GenericParamDefKind,
+        rt::ItemKind,
+        rt::MacroKind,
+        rt::PreciseCapturingArg,
+        rt::ReprKind,
+        rt::StabilityLevel,
+        rt::StructKind,
+        rt::Term,
+        rt::TraitBoundModifier,
+        rt::Type,
+        rt::VariantKind,
+        rt::Visibility,
+        rt::WherePredicate,
+        rt::ItemEnum,
+    );
+    tracer.trace_type::<(rt::Crate, ImportablePaths)>(&Samples::new())?;
+    Ok(format!("{:?}", tracer.registry()?))
+}
+
+/// `x86_64-unknown-linux-gnu.json.zst` -> `x86_64-unknown-linux-gnu.<fingerprint>.postcard.zst`.
+fn cache_path(json: &Path) -> Option<PathBuf> {
+    let fingerprint = FINGERPRINT.as_deref()?;
+    let stem = json.file_name()?.to_str()?.strip_suffix(".json.zst")?;
+    Some(json.with_file_name(format!("{stem}.{fingerprint}.{EXTENSION}")))
+}
+
+/// The cached docs for `json`, if there are any written after it. A file that
+/// doesn't decode is deleted.
+pub(crate) fn load(json: &Path) -> Option<(rt::Crate, ImportablePaths)> {
+    let path = cache_path(json)?;
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    // A re-downloaded JSON is newer than the cache made from the old one.
+    if modified(&path)? < modified(json)? {
+        return None;
+    }
+    let decoded = zstd::decode_all(File::open(&path).ok()?)
+        .map_err(|err| err.to_string())
+        .and_then(|bytes| postcard::from_bytes(&bytes).map_err(|err| err.to_string()));
+    match decoded {
+        Ok(docs) => {
+            debug!(path = %path.display(), "loaded cached rustdoc");
+            Some(docs)
+        }
+        Err(err) => {
+            warn!(path = %path.display(), %err, "can't read cached rustdoc, removing it");
+            let _ = fs::remove_file(&path);
+            None
+        }
+    }
+}
+
+/// Write the cache for `json`, through `tmp_dir`, and remove caches of other
+/// layouts next to it. Best effort: failures are logged.
+pub(crate) fn store(json: &Path, tmp_dir: &Path, docs: &rt::Crate, importable: &ImportablePaths) {
+    let Some(path) = cache_path(json) else {
+        return;
+    };
+    let write = || -> anyhow::Result<()> {
+        let tmp = tempfile::NamedTempFile::new_in(tmp_dir)?;
+        let mut encoder = zstd::Encoder::new(BufWriter::new(tmp.reopen()?), 1)?;
+        postcard::to_io(&(docs, importable), &mut encoder)?;
+        encoder.finish()?.flush()?;
+        tmp.persist(&path)?;
+        Ok(())
+    };
+    if let Err(err) = write() {
+        warn!(path = %path.display(), %err, "can't cache parsed rustdoc");
+        return;
+    }
+    remove_other_layouts(&path);
+}
+
+/// Caches of the same docs written with another layout: never read again.
+fn remove_other_layouts(current: &Path) {
+    let (Some(dir), Some(name)) = (
+        current.parent(),
+        current.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return;
+    };
+    // `<stem>.<fingerprint>.postcard.zst`
+    let Some(stem) = name.split('.').next() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let other = entry.file_name();
+        let Some(other) = other.to_str() else {
+            continue;
+        };
+        if other != name
+            && other.ends_with(EXTENSION)
+            && other
+                .strip_prefix(stem)
+                .is_some_and(|rest| rest.starts_with('.'))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::fixture;
+    use anyhow::Result;
+
+    #[test]
+    fn layout_is_traceable() {
+        // Fails when rustdoc-types gets a new enum: add it to `layout()`.
+        layout().unwrap();
+        assert!(FINGERPRINT.is_some());
+    }
+
+    /// A copy of the axum fixture in a temp dir, as the download would leave it.
+    fn cached_json(dir: &Path) -> Result<PathBuf> {
+        let json = dir.join("x86_64-unknown-linux-gnu.json.zst");
+        fs::copy(fixture("axum_0.8.9.json.zst")?, &json)?;
+        Ok(json)
+    }
+
+    async fn parse(json: &Path) -> Result<(rt::Crate, ImportablePaths)> {
+        let docs = crate::client::get_docs::parse_rustdoc_json(json).await?;
+        let importable = ImportablePaths::new(&docs);
+        Ok((docs, importable))
+    }
+
+    #[tokio::test]
+    async fn round_trips_and_goes_stale() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let json = cached_json(dir.path())?;
+        assert!(load(&json).is_none(), "nothing cached yet");
+
+        let (docs, importable) = parse(&json).await?;
+        store(&json, dir.path(), &docs, &importable);
+        let (loaded, loaded_paths) = load(&json).expect("cached");
+        assert_eq!(loaded.index.len(), docs.index.len());
+        assert_eq!(
+            loaded_paths.of(&docs.root),
+            importable.of(&docs.root),
+            "path index survives"
+        );
+        assert_eq!(
+            loaded_paths.ids("axum::Router"),
+            importable.ids("axum::Router")
+        );
+
+        // A re-downloaded JSON makes the cache stale.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&json)?
+            .set_modified(later)?;
+        assert!(load(&json).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn broken_and_outdated_caches_are_removed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let json = cached_json(dir.path())?;
+        let path = cache_path(&json).unwrap();
+
+        fs::write(&path, b"not zstd")?;
+        assert!(load(&json).is_none());
+        assert!(!path.exists(), "a broken cache is deleted");
+
+        let old_layout = dir.path().join(format!(
+            "x86_64-unknown-linux-gnu.0000000000000000.{EXTENSION}"
+        ));
+        let other_target = dir
+            .path()
+            .join(format!("aarch64-apple-darwin.0000000000000000.{EXTENSION}"));
+        fs::write(&old_layout, b"")?;
+        fs::write(&other_target, b"")?;
+        let (docs, importable) = parse(&json).await?;
+        store(&json, dir.path(), &docs, &importable);
+        assert!(path.exists());
+        assert!(!old_layout.exists(), "the old layout is removed");
+        assert!(other_target.exists(), "other targets stay");
+        Ok(())
+    }
+}
