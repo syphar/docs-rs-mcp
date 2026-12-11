@@ -51,7 +51,8 @@ strings.
   the engine behind [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks),
   which handles renames, glob imports and items in private modules. It also
   tells us which traits are sealed and which paths are deprecated.
-  Re-exports from other crates point to the source crate and version.
+  Paths that re-export another crate's items (`axum::body::Bytes`) are
+  looked up in that crate's docs, and the result names it.
 - **Target awareness.** Defaults to the host's target triple, falls back to
   the crate's docs.rs-default if no build exists for the host. Cfg-gated
   items diverge cleanly.
