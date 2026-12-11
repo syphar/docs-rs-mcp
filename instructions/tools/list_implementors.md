@@ -6,4 +6,4 @@ Returns target-resolution metadata and `{sealed?, implementors: [{type_path?, si
 `signature` is the impl header as Rust source; `type_path` is omitted for unnamed types
 such as references, tuples, and blanket impls. Results cannot include implementations defined only in downstream or
 unrelated crates. Returns trait-not-found or rustdoc-loading errors and requires an
-exact version.
+exact version. Paths into other crates (`pub use bytes::Bytes`) are followed; results from there carry `source_crate` and `source_version`.

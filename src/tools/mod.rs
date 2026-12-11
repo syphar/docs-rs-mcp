@@ -79,3 +79,143 @@ impl DocsArgs {
         get_docs(context, &self.krate, &self.version, Some(target)).await
     }
 }
+
+/// Set on a result that came from another crate's docs: the path asked for
+/// was a re-export (`axum::body::Bytes` from `bytes`).
+#[derive(Debug, Serialize)]
+pub(crate) struct ReexportSource {
+    pub(crate) source_crate: String,
+    pub(crate) source_version: String,
+}
+
+/// Runs `query` against the docs of `args`. When `path` leads into another
+/// crate (`pub use bytes::Bytes;`, `pub use clap_builder::*;`), runs it again
+/// on that crate's docs with the path translated, for up to three hops.
+pub(crate) async fn query_following_reexports<T>(
+    context: &Context,
+    args: &DocsArgs,
+    path: &str,
+    query: impl Fn(&LoadedDocs, &[&str]) -> Result<T, Error>,
+) -> Result<(Arc<LoadedDocs>, T, Option<ReexportSource>), Error> {
+    const MAX_HOPS: usize = 3;
+    let target = args.target.as_deref().unwrap_or(HOST_TARGET);
+    let mut docs = args.load(context).await?;
+    let mut path = path.to_string();
+    let mut source = None;
+    for hop in 0.. {
+        let segments: Vec<&str> = path.split("::").collect();
+        let err = match query(&docs, &segments) {
+            Ok(found) => return Ok((docs, found, source)),
+            Err(err) if hop == MAX_HOPS => return Err(err),
+            Err(err) => err,
+        };
+        // How many segments of `path` the other crate's `source_path` replaces.
+        let (replaced, source_path, source_crate, source_version) = match &err {
+            Error::ExternalReexport {
+                path,
+                source_path,
+                source_crate,
+                source_version,
+                ..
+            } => (
+                path.split("::").count(),
+                source_path,
+                source_crate,
+                source_version,
+            ),
+            // The glob's module path, without the name looked up in it.
+            Error::ExternalGlob {
+                path,
+                source_path,
+                source_crate,
+                source_version,
+            } => (
+                path.split("::").count() - 1,
+                source_path,
+                source_crate,
+                source_version,
+            ),
+            _ => return Err(err),
+        };
+        let Some(version) = source_version
+            .as_deref()
+            .and_then(|v| semver::Version::parse(v).ok())
+        else {
+            return Err(err);
+        };
+        // Missing or unsupported docs: the pointer in `err` says more.
+        let Ok(next) = get_docs(context, source_crate, &version, Some(target)).await else {
+            return Err(err);
+        };
+        let next_path = std::iter::once(source_path.trim_start_matches("::"))
+            .chain(segments[replaced..].iter().copied())
+            .collect::<Vec<_>>()
+            .join("::");
+        source = Some(ReexportSource {
+            source_crate: source_crate.clone(),
+            source_version: version.to_string(),
+        });
+        docs = next;
+        path = next_path;
+    }
+    unreachable!("the loop returns by MAX_HOPS")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        client::{get_docs::build_download_url, get_item},
+        test_utils::{fixture, test_env},
+    };
+
+    #[tokio::test]
+    async fn follows_reexports_into_the_source_crate() -> anyhow::Result<()> {
+        let mut env = test_env().await?;
+        let mut mocks = Vec::new();
+        for (krate, version, file) in [
+            ("axum", "0.8.9", "axum_0.8.9.json.zst"),
+            ("bytes", "1.11.1", "bytes_1.11.1.json.zst"),
+        ] {
+            let url = build_download_url(
+                krate,
+                version,
+                Some(HOST_TARGET),
+                Some(rustdoc_types::FORMAT_VERSION),
+            );
+            mocks.push(
+                env.server
+                    .mock("GET", url.as_str())
+                    .with_body_from_file(fixture(file)?)
+                    .create(),
+            );
+        }
+        let args: DocsArgs =
+            serde_json::from_value(serde_json::json!({"krate": "axum", "version": "0.8.9"}))?;
+
+        // `axum::body::Bytes` is `pub use bytes::Bytes;`, `len` a method on it.
+        let (docs, item, source) = query_following_reexports(
+            env.context(),
+            &args,
+            "axum::body::Bytes::len",
+            |docs, path| get_item::get_item(docs, path, get_item::Verbosity::Signature),
+        )
+        .await?;
+        assert_eq!(item.path, "bytes::Bytes::len");
+        assert_eq!(docs.crate_version.as_deref(), Some("1.11.1"));
+        let source = source.expect("came from bytes");
+        assert_eq!(
+            (source.source_crate.as_str(), source.source_version.as_str()),
+            ("bytes", "1.11.1")
+        );
+
+        // Not found in axum and no re-export: the error stays.
+        let err = query_following_reexports(env.context(), &args, "axum::Nope", |docs, path| {
+            get_item::get_item(docs, path, get_item::Verbosity::Signature)
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, Error::ItemNotFound(_)), "{err:?}");
+        Ok(())
+    }
+}

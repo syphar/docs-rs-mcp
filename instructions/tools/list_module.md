@@ -3,8 +3,8 @@ time or inspect re-exports; omit `path` for the crate root.
 
 Returns target-resolution metadata, `{entries: [{name, kind, summary?, deprecated,
 reexport?}]}`, and `unexpanded_external_globs`. Canonical and re-export module paths are
-accepted and include the crate name; a module re-exported from another crate returns an
-error naming that crate. Items behind `pub use other_crate::*` are not
+accepted and include the crate name; a module re-exported from another crate is listed
+from that crate, with `source_crate` and `source_version`. Items behind `pub use other_crate::*` are not
 listed: each `unexpanded_external_globs` entry names its `source_crate` and
 `source_version`; list or search that crate to see them. Returns module-not-found or rustdoc-loading errors and requires an
 exact version.

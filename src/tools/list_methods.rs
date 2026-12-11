@@ -1,7 +1,7 @@
 use crate::{
     client::{get_docs::TargetResolution, list_methods},
     context::Context,
-    tools::{DocsArgs, render_response},
+    tools::{DocsArgs, ReexportSource, query_following_reexports, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
@@ -22,6 +22,8 @@ struct ListMethodsResult {
     #[serde(flatten)]
     target: TargetResolution,
     methods: Vec<list_methods::Method>,
+    #[serde(flatten)]
+    source: Option<ReexportSource>,
 }
 
 #[tracing::instrument(
@@ -38,14 +40,15 @@ pub(crate) async fn handle(
     context: &Context,
     args: ListMethodsArgs,
 ) -> Result<CallToolResult, McpError> {
-    let docs = args.docs.load(context).await?;
-
-    let path: Vec<&str> = args.type_path.split("::").collect();
-
-    let methods = list_methods::list_methods(&docs, &path)?;
+    let (docs, methods, source) =
+        query_following_reexports(context, &args.docs, &args.type_path, |docs, path| {
+            list_methods::list_methods(docs, path)
+        })
+        .await?;
 
     render_response(ListMethodsResult {
         target: docs.target_resolution(),
         methods,
+        source,
     })
 }

@@ -4,7 +4,7 @@ use crate::{
         get_item::{self, Verbosity},
     },
     context::Context,
-    tools::{DocsArgs, render_response},
+    tools::{DocsArgs, ReexportSource, query_following_reexports, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
@@ -34,6 +34,8 @@ struct GetItemResult {
     #[serde(flatten)]
     target: TargetResolution,
     item: get_item::ItemRecord,
+    #[serde(flatten)]
+    source: Option<ReexportSource>,
 }
 
 #[tracing::instrument(
@@ -51,14 +53,15 @@ pub(crate) async fn handle(
     context: &Context,
     args: GetItemArgs,
 ) -> Result<CallToolResult, McpError> {
-    let docs = args.docs.load(context).await?;
-
-    let path: Vec<&str> = args.path.split("::").collect();
-
-    let record = get_item::get_item(&docs, &path, args.verbosity)?;
+    let (docs, record, source) =
+        query_following_reexports(context, &args.docs, &args.path, |docs, path| {
+            get_item::get_item(docs, path, args.verbosity)
+        })
+        .await?;
 
     render_response(GetItemResult {
         target: docs.target_resolution(),
         item: record,
+        source,
     })
 }

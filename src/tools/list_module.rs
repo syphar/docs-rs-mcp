@@ -1,7 +1,7 @@
 use crate::{
     client::{get_docs::TargetResolution, list_module, search_items::UnexpandedExternalGlob},
     context::Context,
-    tools::{DocsArgs, render_response},
+    tools::{DocsArgs, ReexportSource, query_following_reexports, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
@@ -27,6 +27,8 @@ struct ListModuleResult {
     /// `source_crate` + `source_version`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unexpanded_external_globs: Vec<UnexpandedExternalGlob>,
+    #[serde(flatten)]
+    source: Option<ReexportSource>,
 }
 
 #[tracing::instrument(
@@ -43,14 +45,24 @@ pub(crate) async fn handle(
     context: &Context,
     args: ListModuleArgs,
 ) -> Result<CallToolResult, McpError> {
-    let docs = args.docs.load(context).await?;
-
-    let path: Option<Vec<&str>> = args.path.as_deref().map(|p| p.split("::").collect());
-    let listing = list_module::list_module(&docs, path.as_deref())?;
+    let (docs, listing, source) = match args.path.as_deref() {
+        Some(path) => {
+            query_following_reexports(context, &args.docs, path, |docs, path| {
+                list_module::list_module(docs, Some(path))
+            })
+            .await?
+        }
+        None => {
+            let docs = args.docs.load(context).await?;
+            let listing = list_module::list_module(&docs, None)?;
+            (docs, listing, None)
+        }
+    };
 
     render_response(ListModuleResult {
         target: docs.target_resolution(),
         entries: listing.entries,
         unexpanded_external_globs: listing.unexpanded_external_globs,
+        source,
     })
 }

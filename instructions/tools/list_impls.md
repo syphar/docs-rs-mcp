@@ -6,4 +6,4 @@ Returns target-resolution metadata and `{impls: [{trait_path, signature, is_synt
 is_blanket}]}`, including compiler-generated auto traits and applicable blanket impls.
 `signature` is the impl header as Rust source; negative impls show as `impl !Send for ..`.
 Canonical and re-export type paths are accepted. Returns type-not-found,
-unsupported-item-kind, or rustdoc-loading errors and requires an exact version.
+unsupported-item-kind, or rustdoc-loading errors and requires an exact version. Paths into other crates (`pub use bytes::Bytes`) are followed; results from there carry `source_crate` and `source_version`.
