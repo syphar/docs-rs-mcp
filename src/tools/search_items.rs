@@ -5,12 +5,14 @@ use crate::{
     tools::{DocsArgs, render_response},
     types::rustdoc_types::ItemKind,
 };
+use futures_util::StreamExt as _;
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
-use std::{
-    collections::{BTreeMap, VecDeque, btree_map::Entry},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Crates loaded at once while following re-exports: enough to overlap
+/// downloads and decoding, without flooding docs.rs on a first search.
+const PARALLEL_LOADS: usize = 8;
 
 /// A crate that search reached through re-exports.
 struct Visit {
@@ -85,34 +87,59 @@ pub(crate) async fn handle(
     // `futures_util::future::join_all` is `futures::future::join_all`.
     // Every crate reached is loaded once; reaching it again through another
     // re-export only adds paths. Crate dependencies have no cycles, so this
-    // ends; `visited` also guards against malformed docs.
+    // ends; `visited` also guards against malformed docs. The crates of one
+    // level don't depend on each other and load in parallel.
     let mut visited: BTreeMap<(String, Option<String>), Visit> = BTreeMap::new();
-    let mut queue: VecDeque<_> =
-        search_items::source_crates(search_items::external_sources(&docs), |p| vec![p.into()])
-            .into();
-    while let Some(source) = queue.pop_front() {
-        let visit = match visited.entry((source.krate.clone(), source.version.clone())) {
-            Entry::Occupied(visit) => visit.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Visit {
-                loaded: args
-                    .docs
-                    .load_other(context, &source.krate, source.version.as_deref())
-                    .await,
-                mappings: Vec::new(),
-            }),
-        };
-        let new: Vec<_> = source
-            .mappings
-            .into_iter()
-            .filter(|m| !visit.mappings.contains(m))
+    let mut level =
+        search_items::source_crates(search_items::external_sources(&docs), |p| vec![p.into()]);
+    let docs_args = &args.docs;
+    while !level.is_empty() {
+        let mut new_crates: Vec<_> = level
+            .iter()
+            .map(|source| (source.krate.clone(), source.version.clone()))
+            .filter(|key| !visited.contains_key(key))
             .collect();
-        if let Some((other, _)) = &visit.loaded {
-            queue.extend(search_items::source_crates(
-                search_items::external_sources(other),
-                |p| search_items::map_paths(p, &new),
-            ));
+        new_crates.sort();
+        new_crates.dedup();
+        let loaded: Vec<_> = futures_util::stream::iter(new_crates)
+            .map(|(krate, version)| async move {
+                let loaded = docs_args
+                    .load_other(context, &krate, version.as_deref())
+                    .await;
+                ((krate, version), loaded)
+            })
+            .buffer_unordered(PARALLEL_LOADS)
+            .collect()
+            .await;
+        for (key, loaded) in loaded {
+            visited.insert(
+                key,
+                Visit {
+                    loaded,
+                    mappings: Vec::new(),
+                },
+            );
         }
-        visit.mappings.extend(new);
+
+        let mut next = Vec::new();
+        for source in level {
+            let visit = visited
+                .get_mut(&(source.krate, source.version))
+                .expect("loaded above");
+            let new: Vec<_> = source
+                .mappings
+                .into_iter()
+                .filter(|m| !visit.mappings.contains(m))
+                .collect();
+            if let Some((other, _)) = &visit.loaded {
+                next.extend(search_items::source_crates(
+                    search_items::external_sources(other),
+                    |p| search_items::map_paths(p, &new),
+                ));
+            }
+            visit.mappings.extend(new);
+        }
+        level = next;
     }
 
     let mut unexpanded_external_globs = Vec::new();
