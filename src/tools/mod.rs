@@ -181,27 +181,43 @@ mod tests {
         test_utils::{fixture, test_env},
     };
 
+    /// Serve these rustdoc JSON fixtures as docs.rs would.
+    fn mock_docs(
+        env: &mut crate::test_utils::TestEnv,
+        crates: &[(&str, &str, &str)],
+    ) -> anyhow::Result<Vec<mockito::Mock>> {
+        crates
+            .iter()
+            .map(|(krate, version, file)| {
+                let url = build_download_url(
+                    krate,
+                    version,
+                    Some(HOST_TARGET),
+                    Some(rustdoc_types::FORMAT_VERSION),
+                );
+                Ok(env
+                    .server
+                    .mock("GET", url.as_str())
+                    .with_body_from_file(fixture(file)?)
+                    .create())
+            })
+            .collect()
+    }
+
+    fn structured(result: CallToolResult) -> serde_json::Value {
+        result.structured_content.expect("structured result")
+    }
+
     #[tokio::test]
     async fn follows_reexports_into_the_source_crate() -> anyhow::Result<()> {
         let mut env = test_env().await?;
-        let mut mocks = Vec::new();
-        for (krate, version, file) in [
-            ("axum", "0.8.9", "axum_0.8.9.json.zst"),
-            ("bytes", "1.11.1", "bytes_1.11.1.json.zst"),
-        ] {
-            let url = build_download_url(
-                krate,
-                version,
-                Some(HOST_TARGET),
-                Some(rustdoc_types::FORMAT_VERSION),
-            );
-            mocks.push(
-                env.server
-                    .mock("GET", url.as_str())
-                    .with_body_from_file(fixture(file)?)
-                    .create(),
-            );
-        }
+        let _mocks = mock_docs(
+            &mut env,
+            &[
+                ("axum", "0.8.9", "axum_0.8.9.json.zst"),
+                ("bytes", "1.11.1", "bytes_1.11.1.json.zst"),
+            ],
+        )?;
         let args: DocsArgs =
             serde_json::from_value(serde_json::json!({"krate": "axum", "version": "0.8.9"}))?;
 
@@ -228,6 +244,83 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, Error::ItemNotFound(_)), "{err:?}");
+        Ok(())
+    }
+
+    /// axum re-exports much of its API from axum-core: `pub use
+    /// axum_core::extract::rejection::*;` and traits like `FromRequestParts`.
+    #[tokio::test]
+    async fn tools_answer_through_reexported_crates() -> anyhow::Result<()> {
+        let mut env = test_env().await?;
+        let _mocks = mock_docs(
+            &mut env,
+            &[
+                ("axum", "0.8.9", "axum_0.8.9.json.zst"),
+                ("axum-core", "0.5.6", "axum-core_0.5.6.json.zst"),
+            ],
+        )?;
+        let args = |extra: serde_json::Value| {
+            let mut args = serde_json::json!({"krate": "axum", "version": "0.8.9"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            args
+        };
+
+        // Search finds items behind the glob, under axum's path.
+        let found = structured(
+            search_items::handle(
+                env.context(),
+                serde_json::from_value(args(serde_json::json!({"query": "BytesRejection"})))?,
+            )
+            .await?,
+        );
+        let first = &found["items"][0];
+        assert_eq!(first["path"], "axum::extract::rejection::BytesRejection");
+        assert_eq!(first["reexport"]["source_crate"], "axum-core");
+
+        // get_item keeps the importable path that was asked for.
+        let item = structured(
+            crate::tools::get_item::handle(
+                env.context(),
+                serde_json::from_value(args(serde_json::json!({
+                    "path": "axum::extract::rejection::BytesRejection",
+                    "verbosity": "signature",
+                })))?,
+            )
+            .await?,
+        );
+        assert_eq!(
+            item["item"]["path"],
+            "axum::extract::rejection::BytesRejection"
+        );
+        assert_eq!(item["source_crate"], "axum-core");
+        assert!(
+            item["item"]["signature"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("pub enum BytesRejection")),
+            "{item}"
+        );
+
+        // Implementors come from both crates: axum-core's and axum's own.
+        let implementors = structured(
+            list_implementors::handle(
+                env.context(),
+                serde_json::from_value(args(serde_json::json!({
+                    "trait_path": "axum::extract::FromRequestParts",
+                })))?,
+            )
+            .await?,
+        );
+        assert_eq!(implementors["source_crate"], "axum-core");
+        let types: Vec<_> = implementors["implementors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["type_path"].as_str())
+            .collect();
+        assert!(types.contains(&"axum::extract::Query"), "{types:?}");
+        assert!(types.iter().any(|t| t.starts_with("http::")), "{types:?}");
         Ok(())
     }
 }
