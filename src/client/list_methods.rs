@@ -92,6 +92,16 @@ mod tests {
     use anyhow::Result;
 
     #[tokio::test]
+    async fn lists_methods_of_impls_on_a_type_alias() -> anyhow::Result<()> {
+        let docs = docs_fixture("axum-core_0.5.6.json.zst").await?;
+        let methods = list_methods(&docs, &["axum_core", "extract", "Request"])?;
+        let names: Vec<_> = methods.iter().map(|m| m.name.as_str()).collect();
+        assert!(names.contains(&"extract_parts"), "{names:?}");
+        assert!(names.contains(&"from_request"), "{names:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_list_router_methods() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 

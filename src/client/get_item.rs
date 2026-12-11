@@ -398,6 +398,57 @@ mod tests {
     use anyhow::Result;
     use test_case::test_case;
 
+    #[tokio::test]
+    async fn paths_without_the_crate_name_get_a_hint() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let err = get_item(&docs, &["Router"], Verbosity::Signature).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("paths start with the crate name (axum::...)"),
+            "{err}"
+        );
+        // With the crate name, a missing item gets no hint.
+        let err = get_item(&docs, &["axum", "Nope"], Verbosity::Signature).unwrap_err();
+        assert_eq!(err.to_string(), "item not found: axum::Nope");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn modules_render_as_pub_mod() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let item = get_item(&docs, &["axum", "extract"], Verbosity::Signature)?;
+        assert_eq!(item.signature.as_deref(), Some("pub mod extract;"));
+        assert!(item.inner.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proc_macros_render_as_their_usage() -> Result<()> {
+        let docs = docs_fixture("thiserror-impl_2.0.17.json.zst").await?;
+        let item = get_item(&docs, &["thiserror_impl", "Error"], Verbosity::Signature)?;
+        assert_eq!(
+            item.signature.as_deref(),
+            Some(
+                "#[derive(Error)] // helper attributes: #[backtrace], #[error], #[from], #[source]"
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn methods_from_impls_on_a_type_alias() -> Result<()> {
+        // `impl RequestExt for Request`, where `Request` is
+        // `pub type Request<T = Body> = http::Request<T>`.
+        let docs = docs_fixture("axum-core_0.5.6.json.zst").await?;
+        let item = get_item(
+            &docs,
+            &["axum_core", "extract", "Request", "extract"],
+            Verbosity::Signature,
+        )?;
+        assert_eq!(item.path, "axum_core::extract::Request::extract");
+        Ok(())
+    }
+
     #[test]
     fn cfg_trace_attributes_are_noise() {
         use rustdoc_types::Attribute;
