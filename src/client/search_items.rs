@@ -309,6 +309,60 @@ mod tests {
     use anyhow::Result;
     use pretty_assertions::assert_eq;
 
+    /// Paths of this crate's items that search returns but `get_item` can't
+    /// resolve. Re-exports from other crates are left out: they point there.
+    fn unresolvable_search_paths(docs: &LoadedDocs) -> Vec<String> {
+        use crate::client::get_item::{Verbosity, get_item};
+        search(docs, None, None)
+            .into_iter()
+            .filter(|m| m.reexport.is_none())
+            .filter(|m| {
+                let path: Vec<&str> = m.path.split("::").collect();
+                get_item(docs, &path, Verbosity::Signature).is_err()
+            })
+            .map(|m| m.path)
+            .collect()
+    }
+
+    #[tokio::test]
+    #[test_case::test_case("anyhow_1.0.98.json.zst")]
+    #[test_case::test_case("ravif_0.12.0.json.zst")]
+    #[test_case::test_case("ra-ap-rustc_lexer_0.118.0.json.zst")]
+    #[test_case::test_case("oxc_span_0.74.0.json.zst")]
+    #[test_case::test_case("rand_0.9.2.json.zst")]
+    #[test_case::test_case("anyhow_1.0.100.json.zst")]
+    #[test_case::test_case("uuid_1.23.4.json.zst")]
+    #[test_case::test_case("axum_0.8.9.json.zst")]
+    async fn every_search_path_resolves(fixture: &str) -> Result<()> {
+        let docs = docs_fixture(fixture).await?;
+        assert_eq!(unresolvable_search_paths(&docs), Vec::<String>::new());
+        Ok(())
+    }
+
+    /// The same check on real crates from the cache, e.g.
+    /// `DOCS_RS_MCP_CHECK="$(find ~/.cache/docs-rs-mcp -name '*.json.zst')"
+    /// cargo nextest run search_paths_resolve_in_cache --run-ignored only`.
+    #[tokio::test]
+    #[ignore]
+    async fn search_paths_resolve_in_cache() -> Result<()> {
+        use crate::client::get_docs::{LoadedDocs, parse_rustdoc_json};
+        let files = std::env::var("DOCS_RS_MCP_CHECK")?;
+        let mut failed = Vec::new();
+        for file in files.split_whitespace() {
+            let Ok(krate) = parse_rustdoc_json(file).await else {
+                continue; // unsupported format
+            };
+            let docs = LoadedDocs::new(krate, None, None, false).await?;
+            let bad = unresolvable_search_paths(&docs);
+            println!("{file}: {} unresolvable", bad.len());
+            if !bad.is_empty() {
+                failed.push(format!("{file}: {:?}", &bad[..bad.len().min(5)]));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_method_results_rank_exact_first_and_resolve() -> Result<()> {
         use crate::client::get_item::{Verbosity, get_item};
