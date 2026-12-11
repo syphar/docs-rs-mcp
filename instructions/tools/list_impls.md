@@ -1,6 +1,8 @@
 List public trait implementations recorded for a struct, enum, union, or primitive.
 Use for “which traits does this type implement?” or Send/Sync questions; use
-`list_methods` for callable methods.
+`list_methods` for callable methods. Only impls in the type's own crate are listed; for
+a trait from another crate ("does `Bytes` implement `IntoResponse`?"), use
+`list_implementors` on that trait, in its crate.
 
 Returns target-resolution metadata and `{impls: [{trait_path, signature, is_synthetic,
 is_blanket}]}`, including compiler-generated auto traits and applicable blanket impls.
