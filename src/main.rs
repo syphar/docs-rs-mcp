@@ -24,6 +24,11 @@ use tracing::{Instrument as _, error, info, info_span, level_filters::LevelFilte
 use tracing_appender::rolling;
 use tracing_subscriber::{EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
+/// Loaded docs are millions of small allocations; mimalloc handles them
+/// much faster than the system allocator.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod cli;
 mod client;
 mod context;
