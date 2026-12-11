@@ -426,33 +426,12 @@ mod tests {
     #[test_case::test_case("anyhow_1.0.100.json.zst")]
     #[test_case::test_case("uuid_1.23.4.json.zst")]
     #[test_case::test_case("axum_0.8.9.json.zst")]
+    #[test_case::test_case("axum-core_0.5.6.json.zst")]
+    #[test_case::test_case("bytes_1.11.1.json.zst")]
+    #[test_case::test_case("thiserror-impl_2.0.17.json.zst")]
     async fn every_search_path_resolves(fixture: &str) -> Result<()> {
         let docs = docs_fixture(fixture).await?;
         assert_eq!(unresolvable_search_paths(&docs), Vec::<String>::new());
-        Ok(())
-    }
-
-    /// The same check on real crates from the cache, e.g.
-    /// `DOCS_RS_MCP_CHECK="$(find ~/.cache/docs-rs-mcp -name '*.json.zst')"
-    /// cargo nextest run search_paths_resolve_in_cache --run-ignored only`.
-    #[tokio::test]
-    #[ignore]
-    async fn search_paths_resolve_in_cache() -> Result<()> {
-        use crate::client::get_docs::{LoadedDocs, parse_rustdoc_json};
-        let files = std::env::var("DOCS_RS_MCP_CHECK")?;
-        let mut failed = Vec::new();
-        for file in files.split_whitespace() {
-            let Ok(krate) = parse_rustdoc_json(file).await else {
-                continue; // unsupported format
-            };
-            let docs = LoadedDocs::new(krate, None, None, false).await?;
-            let bad = unresolvable_search_paths(&docs);
-            println!("{file}: {} unresolvable", bad.len());
-            if !bad.is_empty() {
-                failed.push(format!("{file}: {:?}", &bad[..bad.len().min(5)]));
-            }
-        }
-        assert!(failed.is_empty(), "{}", failed.join("\n"));
         Ok(())
     }
 
