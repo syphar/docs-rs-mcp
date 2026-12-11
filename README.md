@@ -236,8 +236,8 @@ just test     # cargo nextest
 
 CI runs the same recipes.
 
-Tests use checked-in fixtures (crate source zips, and rustdoc JSON in formats 46,
-54, 56 and 61) and a mockito-backed test server, so they run offline. The tests
+Tests use checked-in fixtures (crate source zips, and rustdoc JSON in formats 46, 49, 51,
+52, 54, 56, 58 and 61) and a mockito-backed test server, so they run offline. The tests
 parse the older fixtures too: if a `rustdoc-types` update adds a required field
 that breaks them, extend the compatibility shim in `src/client/get_docs.rs`.
 

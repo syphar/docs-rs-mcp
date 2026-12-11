@@ -445,8 +445,12 @@ mod tests {
 
     #[tokio::test]
     #[test_case("anyhow_1.0.98.json.zst", 46, "anyhow")]
+    #[test_case("ravif_0.12.0.json.zst", 49, "ravif")]
+    #[test_case("ra-ap-rustc_lexer_0.118.0.json.zst", 51, "ra_ap_rustc_lexer")]
+    #[test_case("oxc_span_0.74.0.json.zst", 52, "oxc_span")]
     #[test_case("rand_0.9.2.json.zst", 54, "rand")]
     #[test_case("anyhow_1.0.100.json.zst", 56, "anyhow")]
+    #[test_case("uuid_1.23.4.json.zst", 58, "uuid")]
     #[test_case("axum_0.8.9.json.zst", 61, "axum")]
     async fn parses_supported_format_versions(
         fixture_name: &str,

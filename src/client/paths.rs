@@ -288,6 +288,41 @@ mod tests {
         Ok(())
     }
 
+    /// The adapter is built for format 61; older formats reach it after our
+    /// upgrade step. It must still find every public item.
+    #[tokio::test]
+    #[test_case::test_case("anyhow_1.0.98.json.zst")]
+    #[test_case::test_case("ravif_0.12.0.json.zst")]
+    #[test_case::test_case("ra-ap-rustc_lexer_0.118.0.json.zst")]
+    #[test_case::test_case("oxc_span_0.74.0.json.zst")]
+    #[test_case::test_case("rand_0.9.2.json.zst")]
+    #[test_case::test_case("anyhow_1.0.100.json.zst")]
+    #[test_case::test_case("uuid_1.23.4.json.zst")]
+    #[test_case::test_case("axum_0.8.9.json.zst")]
+    async fn every_public_root_item_is_importable(fixture: &str) -> Result<()> {
+        let docs = docs_fixture(fixture).await?;
+        let rustdoc_types::ItemEnum::Module(root) = &docs.index[&docs.root].inner else {
+            panic!("root is a module");
+        };
+        let missing: Vec<_> = root
+            .items
+            .iter()
+            .map(|id| &docs.index[id])
+            .filter(|item| {
+                item.visibility == rustdoc_types::Visibility::Public
+                    && item.name.is_some()
+                    && !matches!(
+                        item.inner,
+                        rustdoc_types::ItemEnum::Use(_) | rustdoc_types::ItemEnum::Impl(_)
+                    )
+            })
+            .filter(|item| docs.importable.of(&item.id).is_empty())
+            .map(|item| item.name.clone())
+            .collect();
+        assert!(missing.is_empty(), "not importable: {missing:?}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn sealed_traits() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;

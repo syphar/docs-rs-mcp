@@ -21,7 +21,7 @@ cargo run -- get-item axum 0.8.9 axum::Router --verbosity signature   # try a to
 
 Tests run offline: `test_utils::test_env()` gives a `Context` whose docs.rs and
 static.crates.io base URLs point at a mockito server; `docs_fixture()` loads
-rustdoc JSON from `tests/fixtures/` (formats 46, 54, 56, 61, plus source zips).
+rustdoc JSON from `tests/fixtures/` (formats 46, 49, 51, 52, 54, 56, 58, 61, plus source zips).
 Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr.
 
 ## Architecture
