@@ -87,9 +87,12 @@ impl DocsArgs {
         krate: &str,
         version: Option<&str>,
     ) -> Option<(Arc<LoadedDocs>, semver::Version)> {
+        // From a URL in the rustdoc JSON, which crate authors can set: it
+        // becomes a cache path, so it gets the same checks as user input.
+        let krate: CrateName = krate.parse().ok()?;
         let version = semver::Version::parse(version?).ok()?;
         let target = self.target.as_deref().unwrap_or(HOST_TARGET);
-        let docs = get_docs(context, krate, &version, Some(target))
+        let docs = get_docs(context, &krate, &version, Some(target))
             .await
             .ok()?;
         Some((docs, version))
@@ -104,6 +107,10 @@ pub(crate) struct ReexportSource {
     pub(crate) source_version: String,
 }
 
+/// How many crates deep re-exports are followed (bevy -> bevy_internal ->
+/// bevy_ecs is two).
+pub(crate) const MAX_HOPS: usize = 3;
+
 /// Runs `query` against the docs of `args`. When `path` leads into another
 /// crate (`pub use bytes::Bytes;`, `pub use clap_builder::*;`), runs it again
 /// on that crate's docs with the path translated, for up to three hops.
@@ -113,7 +120,7 @@ pub(crate) async fn query_following_reexports<T>(
     path: &str,
     query: impl Fn(&LoadedDocs, &[&str]) -> Result<T, Error>,
 ) -> Result<(Arc<LoadedDocs>, T, Option<ReexportSource>), Error> {
-    const MAX_HOPS: usize = 3;
+    let asked = path;
     let mut docs = args.load(context).await?;
     let mut path = path.to_string();
     let mut source = None;
@@ -121,6 +128,11 @@ pub(crate) async fn query_following_reexports<T>(
         let segments: Vec<&str> = path.split("::").collect();
         let err = match query(&docs, &segments) {
             Ok(found) => return Ok((docs, found, source)),
+            // Not in the other crate either: say so about the path that was
+            // asked, not `clap_builder::...`, which the caller doesn't use.
+            Err(Error::ItemNotFound(_)) if source.is_some() => {
+                return Err(Error::ItemNotFound(asked.to_string()));
+            }
             Err(err) if hop == MAX_HOPS => return Err(err),
             Err(err) => err,
         };
@@ -236,6 +248,25 @@ mod tests {
             (source.source_crate.as_str(), source.source_version.as_str()),
             ("bytes", "1.11.1")
         );
+
+        // Not in bytes either: the error names the path that was asked.
+        let err = query_following_reexports(
+            env.context(),
+            &args,
+            "axum::body::Bytes::nope",
+            |docs, path| get_item::get_item(docs, path, get_item::Verbosity::Signature),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "item not found: axum::body::Bytes::nope");
+
+        // A crate name from the JSON that would leave the cache dir.
+        assert!(
+            args.load_other(env.context(), "....", Some("1.0.0"))
+                .await
+                .is_none()
+        );
+        assert!(!env.context().config().cache_dir.join("../../....").exists());
 
         // Not found in axum and no re-export: the error stays.
         let err = query_following_reexports(env.context(), &args, "axum::Nope", |docs, path| {
