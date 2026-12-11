@@ -47,6 +47,18 @@ pub(crate) enum Error {
         source_version: Option<String>,
     },
 
+    #[error(
+        "{path} is not in these docs, but `pub use {source_path}::*` re-exports \
+         everything from crate {source_crate}{} there; look it up in that crate",
+        source_version.as_ref().map(|v| format!(" {v}")).unwrap_or_default()
+    )]
+    ExternalGlob {
+        path: String,
+        source_path: String,
+        source_crate: String,
+        source_version: Option<String>,
+    },
+
     /// trustfall-rustdoc-adapter panicked while indexing the crate.
     #[error(
         "can't work out the import paths of {krate} {version}: trustfall-rustdoc-adapter \

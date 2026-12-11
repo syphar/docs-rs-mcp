@@ -145,9 +145,13 @@ pub(crate) fn find_item<'a>(
 /// crate when the path, or a parent of it (`axum::body::Bytes::len`), is a
 /// `pub use other_crate::Item;`.
 pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
-    (1..=path.len())
+    // Only the segment right after the longest part that resolves can lead
+    // into another crate: `axum::body` resolves, `axum::body::Bytes` doesn't.
+    let resolved = (1..path.len())
         .rev()
-        .find_map(|len| external_reexport(docs, &path[..len]))
+        .find(|&len| resolve_item(docs, &path[..len]).is_some())
+        .unwrap_or(0);
+    external_reexport(docs, &path[..=resolved])
         .unwrap_or_else(|| Error::ItemNotFound(path.join("::")))
 }
 
@@ -159,17 +163,21 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
             ItemEnum::Module(m) => Some(m),
             _ => None,
         })?;
-    module.items.iter().find_map(|id| {
-        let ItemEnum::Use(u) = &docs.index.get(id)?.inner else {
-            return None;
-        };
-        let target = u.id?;
-        if u.is_glob || u.name != *name || docs.index.contains_key(&target) {
+    let external_uses = || {
+        module.items.iter().filter_map(|id| {
+            let ItemEnum::Use(u) = &docs.index.get(id)?.inner else {
+                return None;
+            };
+            let target = u.id.filter(|target| !docs.index.contains_key(target))?;
+            let summary = docs.paths.get(&target)?;
+            let source = external_source(docs.external_crates.get(&summary.crate_id)?);
+            Some((u, summary, source))
+        })
+    };
+    let named = external_uses().find_map(|(u, summary, (source_crate, source_version))| {
+        if u.is_glob || u.name != *name {
             return None;
         }
-        let summary = docs.paths.get(&target)?;
-        let (source_crate, source_version) =
-            external_source(docs.external_crates.get(&summary.crate_id)?);
         let kind = clap::ValueEnum::to_possible_value(&ItemKind::from(summary.kind))
             .map(|v| v.get_name().to_string())
             .unwrap_or_default();
@@ -182,6 +190,20 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
             source_crate,
             source_version,
         })
+    });
+    // `clap::Parser` comes from `pub use clap_builder::*`: which names that
+    // brings in is only known from the other crate's docs.
+    named.or_else(|| {
+        external_uses()
+            .find(|(u, ..)| u.is_glob)
+            .map(
+                |(u, _, (source_crate, source_version))| Error::ExternalGlob {
+                    path: path.join("::"),
+                    source_path: u.source.clone(),
+                    source_crate,
+                    source_version,
+                },
+            )
     })
 }
 
@@ -226,8 +248,10 @@ pub(crate) fn resolve_items<'a>(
     let Some((name, parent)) = path.split_last().filter(|(_, parent)| !parent.is_empty()) else {
         return Vec::new();
     };
-    resolve_item(docs, parent)
-        .and_then(|(_, parent)| find_member(docs, parent, name))
+    // A path can name two parents (a struct and a type alias of the same name).
+    resolve_items(docs, parent)
+        .into_iter()
+        .find_map(|(_, parent)| find_member(docs, parent, name))
         .into_iter()
         .collect()
 }
@@ -349,6 +373,23 @@ mod tests {
         assert!(!is_cfg_trace(&Attribute::Other(
             "#[attr = TrackCaller]".into()
         )));
+    }
+
+    #[tokio::test]
+    async fn paths_behind_external_globs_name_the_source() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        // `axum::extract::rejection` has `pub use axum_core::extract::rejection::*`.
+        let err =
+            find_item(&docs, &["axum", "extract", "rejection", "BytesRejection"]).unwrap_err();
+        let Error::ExternalGlob { source_crate, .. } = &err else {
+            panic!("expected ExternalGlob, got {err:?}");
+        };
+        assert_eq!(source_crate, "axum-core");
+        // A missing module stays not-found, even though the crate root has globs
+        // further up.
+        let err = find_item(&docs, &["axum", "Nope", "x"]).unwrap_err();
+        assert!(matches!(err, Error::ItemNotFound(_)), "{err:?}");
+        Ok(())
     }
 
     #[tokio::test]
