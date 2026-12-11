@@ -156,8 +156,23 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
         .rev()
         .find(|&len| resolve_item(docs, &path[..len]).is_some())
         .unwrap_or(0);
-    external_reexport(docs, &path[..=resolved])
-        .unwrap_or_else(|| Error::ItemNotFound(path.join("::")))
+    external_reexport(docs, &path[..=resolved]).unwrap_or_else(|| {
+        let krate = docs
+            .index
+            .get(&docs.root)
+            .and_then(|root| root.name.as_deref());
+        match krate {
+            // `Mutex` instead of `tokio::sync::Mutex`.
+            Some(krate) if resolved == 0 && path.first() != Some(&krate) => {
+                Error::ItemNotFound(format!(
+                    "{}; paths start with the crate name ({krate}::...), and search_items \
+                     finds an item's path by name",
+                    path.join("::")
+                ))
+            }
+            _ => Error::ItemNotFound(path.join("::")),
+        }
+    })
 }
 
 fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
