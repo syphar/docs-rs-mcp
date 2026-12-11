@@ -224,6 +224,8 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
             ty(&st.type_)
         ),
         ItemEnum::Macro(source) => source.clone(),
+        // Its contents are what `list_module` returns.
+        ItemEnum::Module(_) => format!("pub mod {name};"),
         _ => return None,
     };
     Some(decl)

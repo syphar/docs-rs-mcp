@@ -6,7 +6,7 @@ before trait impl methods.
 
 Returns target-resolution metadata and `{item: {kind, name, path, id, signature?, inner?,
 deprecation, sealed?, span, attrs, docs?, examples?}}`; `signature` is Rust source:
-function signatures, and declarations of structs, enums, traits, aliases, constants and macros
+function signatures, and declarations of structs, enums, traits, aliases, constants, macros, modules
 with public fields, variants and trait members. Other kinds get `inner`, structured rustdoc data. `verbosity="signature"` omits docs and examples;
 `verbosity="full"` includes them. `path` in the result is the shortest path the item can be imported by.
 Paths into other crates are followed; the result then has `source_crate` and `source_version`.
