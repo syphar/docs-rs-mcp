@@ -22,7 +22,10 @@ pub(crate) async fn get_docs_status(
 
     let response = CLIENT.get(url.clone()).send().await?;
     if response.status() == StatusCode::NOT_FOUND {
-        return Err(Error::VersionNotFound(url));
+        return Err(Error::NoMatchingVersion {
+            krate: krate.to_string(),
+            req: req_version.to_string(),
+        });
     }
 
     Ok(response.error_for_status()?.json().await?)
@@ -82,7 +85,7 @@ mod tests {
                 &semver::VersionReq::parse("1.2.3").unwrap(),
             )
             .await,
-            Err(Error::VersionNotFound(_))
+            Err(Error::NoMatchingVersion { .. })
         ));
 
         Ok(())

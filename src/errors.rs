@@ -9,6 +9,12 @@ pub(crate) enum Error {
     #[error("crate or version not found on {0}")]
     VersionNotFound(Url),
 
+    #[error(
+        "docs.rs has no version of {krate} matching {req}; check the exact crate name \
+         and the requirement (\"*\" for the newest)"
+    )]
+    NoMatchingVersion { krate: String, req: String },
+
     #[error("missing source file in crate: {0}")]
     MissingSourceFile(String),
 

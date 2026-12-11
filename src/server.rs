@@ -263,7 +263,7 @@ mod tests {
             .await?;
         assert_eq!(result.is_error, Some(true));
         let text = result.content[0].as_text().unwrap().text.clone();
-        assert!(text.contains("crate or version not found"), "{text}");
+        assert!(text.contains("no version of missing matching *"), "{text}");
 
         assert!(
             client
