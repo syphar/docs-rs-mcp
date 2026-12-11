@@ -105,6 +105,9 @@ impl DocsArgs {
 pub(crate) struct ReexportSource {
     pub(crate) source_crate: String,
     pub(crate) source_version: String,
+    /// The path in `source_crate` (`tracing_core::field::Visit`), for
+    /// looking it up there.
+    pub(crate) source_path: String,
 }
 
 /// Runs `query` against the docs of `args`. When `path` leads into another
@@ -181,6 +184,7 @@ pub(crate) async fn query_following_reexports<T>(
         source = Some(ReexportSource {
             source_crate: source_crate.clone(),
             source_version: version.to_string(),
+            source_path: next_path.clone(),
         });
         docs = next;
         path = next_path;
@@ -247,8 +251,12 @@ mod tests {
         assert_eq!(docs.crate_version.as_deref(), Some("1.11.1"));
         let source = source.expect("came from bytes");
         assert_eq!(
-            (source.source_crate.as_str(), source.source_version.as_str()),
-            ("bytes", "1.11.1")
+            (
+                source.source_crate.as_str(),
+                source.source_version.as_str(),
+                source.source_path.as_str()
+            ),
+            ("bytes", "1.11.1", "bytes::Bytes::len")
         );
 
         // Not in bytes either: the error names the path that was asked.
@@ -311,6 +319,10 @@ mod tests {
         let first = &found["items"][0];
         assert_eq!(first["path"], "axum::extract::rejection::BytesRejection");
         assert_eq!(first["reexport"]["source_crate"], "axum-core");
+        assert_eq!(
+            first["reexport"]["source_path"],
+            "axum_core::extract::rejection::BytesRejection"
+        );
 
         // get_item keeps the importable path that was asked for.
         let item = structured(

@@ -133,6 +133,7 @@ pub(crate) async fn handle(
             m.reexport = Some(search_items::Reexport {
                 source_crate: Some(krate.clone()),
                 source_version: Some(loaded_version.to_string()),
+                source_path: Some(m.path.clone()),
             });
             items.extend(
                 paths

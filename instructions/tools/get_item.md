@@ -9,6 +9,6 @@ deprecation, sealed?, span, attrs, docs?, examples?}}`; `signature` is Rust sour
 function signatures, and declarations of structs, enums, traits, aliases, constants, macros, modules
 with public fields, variants and trait members. Other kinds get `inner`, structured rustdoc data. `verbosity="signature"` omits docs and examples;
 `verbosity="full"` includes them. `path` in the result is the shortest path the item can be imported by.
-Paths into other crates are followed; the result then has `source_crate` and `source_version`.
+Paths into other crates are followed; the result then has `source_crate`, `source_version`, `source_path`.
 Returns item-not-found or rustdoc-loading errors. Requires an exact version; use
 `search_items` first when the path is uncertain.

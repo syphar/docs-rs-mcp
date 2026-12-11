@@ -40,14 +40,23 @@ pub(crate) struct Reexport {
     /// looks like a docs.rs URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_version: Option<String>,
+    /// The item's path in the source crate (`tracing_core::field::Visit`),
+    /// for looking it up there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_path: Option<String>,
 }
 
 impl Reexport {
-    pub(crate) fn from_external(ext: Option<&rustdoc_types::ExternalCrate>) -> Self {
+    /// `source_path` as written in the `pub use`, when there is one.
+    pub(crate) fn from_external(
+        ext: Option<&rustdoc_types::ExternalCrate>,
+        source_path: Option<&str>,
+    ) -> Self {
         let (source_crate, source_version) = ext.map(external_source).unzip();
         Self {
             source_crate,
             source_version: source_version.flatten(),
+            source_path: source_path.map(|p| p.trim_start_matches("::").to_string()),
         }
     }
 }
@@ -205,7 +214,7 @@ fn external_reexports(docs: &LoadedDocs) -> impl Iterator<Item = Match> {
                 // Cross-crate items only have a path summary, no attrs.
                 aliases: Vec::new(),
                 deprecated: item.deprecation.is_some(),
-                reexport: Some(Reexport::from_external(ext)),
+                reexport: Some(Reexport::from_external(ext, Some(&u.source))),
             }))
         })
         .flatten()
@@ -313,7 +322,7 @@ pub(crate) fn reexport_info(
     target: &rustdoc_types::Item,
 ) -> Option<Reexport> {
     (target.crate_id != 0)
-        .then(|| Reexport::from_external(docs.external_crates.get(&target.crate_id)))
+        .then(|| Reexport::from_external(docs.external_crates.get(&target.crate_id), None))
 }
 
 /// Package name and version of an external crate, for docs.rs lookups. Both
