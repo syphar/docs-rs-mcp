@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: github/gh-actions-lock@verify/v0.5.1
@@ -33,7 +33,7 @@ jobs:
     name: cargo fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v7.0.1
       - uses: jdx/mise-action@v5.5.0
         with:
           version: 2026.12.4
@@ -44,7 +44,7 @@ jobs:
     name: cargo clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v7.0.1
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2.9.1
       - uses: jdx/mise-action@v5.5.0
@@ -57,7 +57,7 @@ jobs:
     name: cargo nextest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v7.0.1
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2.9.1
       - uses: jdx/mise-action@v5.5.0
