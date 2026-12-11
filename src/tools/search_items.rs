@@ -65,11 +65,46 @@ pub(crate) async fn handle(
     args: SearchItemsArgs,
 ) -> Result<CallToolResult, McpError> {
     let docs = args.docs.load(context).await?;
+    let query = args.query.as_deref();
 
-    let mut items = search_items::search(&docs, args.query.as_deref(), args.kind);
+    let mut items = search_items::search(&docs, query, args.kind);
+    // Search what this crate re-exports from other crates there, and map the
+    // paths back: `futures_util::future::join_all` is `futures::future::join_all`.
+    let mut unexpanded_external_globs = Vec::new();
+    for source in search_items::external_sources(&docs) {
+        let Some((other, version)) = args
+            .docs
+            .load_other(
+                context,
+                &source.source_crate,
+                source.source_version.as_deref(),
+            )
+            .await
+        else {
+            unexpanded_external_globs.push(search_items::UnexpandedExternalGlob {
+                prefix: source.prefix,
+                source_crate: source.source_crate,
+                source_version: source.source_version,
+            });
+            continue;
+        };
+        let under_source = format!("{}::", source.source_path);
+        for mut m in search_items::search(&other, query, args.kind) {
+            let Some(rest) = m.path.strip_prefix(&under_source) else {
+                continue;
+            };
+            m.path = format!("{}::{rest}", source.prefix);
+            m.reexport = Some(search_items::Reexport {
+                source_crate: Some(source.source_crate.clone()),
+                source_version: Some(version.to_string()),
+            });
+            items.push(m);
+        }
+    }
+    search_items::sort_matches(query, &mut items);
+    items.dedup_by(|a, b| a.path == b.path && a.kind == b.kind);
     let total_matches = items.len();
     items.truncate(args.limit);
-    let unexpanded_external_globs = search_items::unexpanded_external_globs(&docs);
 
     render_response(SearchItemsResult {
         target: docs.target_resolution(),

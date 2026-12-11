@@ -7,8 +7,7 @@ deprecated?, reexport?}], total_matches}`, and `unexpanded_external_globs`. `ite
 `limit` (default 20) of `total_matches`; raise `limit` or narrow `query`/`kind` when
 more matched. Exact name matches come first; methods
 and associated items have `Type::name` or `Trait::name` paths that `get_item` accepts. Paths are importable; the same item can
-appear at several (same `id`). Items behind `pub use other_crate::*` are not
-included: each `unexpanded_external_globs` entry names its `source_crate` and
-`source_version`; search that crate to see them. Returns rustdoc-loading errors and
+appear at several (same `id`). Re-exports from other crates are searched
+too (matches carry `reexport`); `unexpanded_external_globs` lists ones that failed to load. Returns rustdoc-loading errors and
 requires an exact version. Set `target` only when the project target differs from the
 host. Items marked `#[doc(hidden)]` can appear and are not stable public API.

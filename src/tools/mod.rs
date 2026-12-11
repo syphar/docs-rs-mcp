@@ -78,6 +78,22 @@ impl DocsArgs {
         let target = self.target.as_deref().unwrap_or(HOST_TARGET);
         get_docs(context, &self.krate, &self.version, Some(target)).await
     }
+
+    /// Docs of another crate this one re-exports from, for the same target.
+    /// `None` when its version is unknown or its docs can't be loaded.
+    pub(crate) async fn load_other(
+        &self,
+        context: &Context,
+        krate: &str,
+        version: Option<&str>,
+    ) -> Option<(Arc<LoadedDocs>, semver::Version)> {
+        let version = semver::Version::parse(version?).ok()?;
+        let target = self.target.as_deref().unwrap_or(HOST_TARGET);
+        let docs = get_docs(context, krate, &version, Some(target))
+            .await
+            .ok()?;
+        Some((docs, version))
+    }
 }
 
 /// Set on a result that came from another crate's docs: the path asked for
@@ -98,7 +114,6 @@ pub(crate) async fn query_following_reexports<T>(
     query: impl Fn(&LoadedDocs, &[&str]) -> Result<T, Error>,
 ) -> Result<(Arc<LoadedDocs>, T, Option<ReexportSource>), Error> {
     const MAX_HOPS: usize = 3;
-    let target = args.target.as_deref().unwrap_or(HOST_TARGET);
     let mut docs = args.load(context).await?;
     let mut path = path.to_string();
     let mut source = None;
@@ -137,14 +152,11 @@ pub(crate) async fn query_following_reexports<T>(
             ),
             _ => return Err(err),
         };
-        let Some(version) = source_version
-            .as_deref()
-            .and_then(|v| semver::Version::parse(v).ok())
-        else {
-            return Err(err);
-        };
         // Missing or unsupported docs: the pointer in `err` says more.
-        let Ok(next) = get_docs(context, source_crate, &version, Some(target)).await else {
+        let Some((next, version)) = args
+            .load_other(context, source_crate, source_version.as_deref())
+            .await
+        else {
             return Err(err);
         };
         let next_path = std::iter::once(source_path.trim_start_matches("::"))

@@ -72,6 +72,12 @@ pub(crate) fn search(
         })
         .collect();
 
+    sort_matches(query, &mut matches);
+    matches
+}
+
+/// Most relevant first; see [`Relevance`].
+pub(crate) fn sort_matches(query: Option<&str>, matches: &mut [Match]) {
     matches.sort_by(|left, right| {
         Relevance::of(query, &left.name, &left.path)
             .cmp(&Relevance::of(query, &right.name, &right.path))
@@ -79,8 +85,6 @@ pub(crate) fn search(
             .then_with(|| left.kind.cmp(&right.kind))
             .then_with(|| left.id.cmp(&right.id))
     });
-
-    matches
 }
 
 /// One match per path the item can be imported by, or its `Type::member`
@@ -207,6 +211,56 @@ fn external_reexports(docs: &LoadedDocs) -> impl Iterator<Item = Match> {
         .flatten()
 }
 
+/// Where this crate makes another crate's items visible under `prefix`:
+/// `pub use futures_util::future;` (`futures::future::*` is
+/// `futures_util::future::*`) or `pub use clap_builder::*;` (`clap::*` is
+/// `clap_builder::*`). `source_path` is the path in the other crate.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ExternalSource {
+    pub(crate) prefix: String,
+    pub(crate) source_path: String,
+    pub(crate) source_crate: String,
+    pub(crate) source_version: Option<String>,
+}
+
+pub(crate) fn external_sources(docs: &LoadedDocs) -> Vec<ExternalSource> {
+    let mut out: Vec<ExternalSource> = docs
+        .index
+        .values()
+        .filter_map(|item| {
+            let ItemEnum::Use(u) = &item.inner else {
+                return None;
+            };
+            let target = u.id.filter(|id| !docs.index.contains_key(id))?;
+            let summary = docs.paths.get(&target)?;
+            if !u.is_glob && summary.kind != rustdoc_types::ItemKind::Module {
+                return None;
+            }
+            let (source_crate, source_version) =
+                external_source(docs.external_crates.get(&summary.crate_id)?);
+            Some(
+                docs.importable
+                    .prefixes_of_parent(&item.id)
+                    .iter()
+                    .map(move |prefix| ExternalSource {
+                        prefix: if u.is_glob {
+                            prefix.clone()
+                        } else {
+                            format!("{prefix}::{}", u.name)
+                        },
+                        source_path: u.source.trim_start_matches("::").to_string(),
+                        source_crate: source_crate.clone(),
+                        source_version: source_version.clone(),
+                    }),
+            )
+        })
+        .flatten()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A `pub use ...::*` glob in the searched crate that pulls items from an
 /// external crate. The server doesn't expand these — the caller (typically
 /// an AI) should call `search_items` again against `source_crate` /
@@ -251,28 +305,6 @@ impl UnexpandedExternalGlob {
             source_version,
         })
     }
-}
-
-/// Glob re-exports of external crates that this server doesn't expand
-/// in-place. One entry per glob occurrence (a single source crate may
-/// appear multiple times under different prefixes).
-pub(crate) fn unexpanded_external_globs(docs: &LoadedDocs) -> Vec<UnexpandedExternalGlob> {
-    let mut result: Vec<UnexpandedExternalGlob> = docs
-        .index
-        .values()
-        .flat_map(|item| {
-            docs.importable
-                .prefixes_of_parent(&item.id)
-                .iter()
-                .filter_map(|prefix| UnexpandedExternalGlob::of(docs, item, prefix))
-        })
-        .collect();
-    result.sort_by(|a, b| {
-        a.prefix
-            .cmp(&b.prefix)
-            .then_with(|| a.source_crate.cmp(&b.source_crate))
-    });
-    result
 }
 
 /// Where a re-exported item comes from; `None` for items of this crate, where
@@ -489,15 +521,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_external_glob_reexports() -> Result<()> {
+    async fn lists_modules_and_globs_from_other_crates() -> Result<()> {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let sources = external_sources(&docs);
 
-        let globs = unexpanded_external_globs(&docs);
-
-        assert_eq!(globs.len(), 1);
-        assert_eq!(globs[0].prefix, "axum::extract::rejection");
-        assert_eq!(globs[0].source_crate, "axum-core");
-        assert_eq!(globs[0].source_version.as_deref(), Some("0.5.6"));
+        // `pub use axum_core::extract::rejection::*;`
+        let glob = sources
+            .iter()
+            .find(|s| s.prefix == "axum::extract::rejection")
+            .expect("glob");
+        assert_eq!(glob.source_path, "axum_core::extract::rejection");
+        assert_eq!(glob.source_crate, "axum-core");
+        assert_eq!(glob.source_version.as_deref(), Some("0.5.6"));
+        // `pub use http;`
+        let http = sources
+            .iter()
+            .find(|s| s.prefix == "axum::http")
+            .expect("module");
+        assert_eq!(http.source_path, "http");
         Ok(())
     }
 
