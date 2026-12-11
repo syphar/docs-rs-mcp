@@ -123,6 +123,23 @@ impl ImportablePaths {
         for (module_id, m) in modules() {
             for child in m.items.iter().filter_map(|id| docs.index.get(id)) {
                 let (name, target) = match &child.inner {
+                    // `pub use other_crate::Item;`: the adapter only sees this
+                    // crate, so record where the item is visible here. Impls
+                    // then name `axum::extract::FromRef`, not the path in
+                    // axum_core (through private modules).
+                    ItemEnum::Use(u)
+                        if !u.is_glob
+                            && child.visibility == Visibility::Public
+                            && u.id.is_some_and(|id| !docs.index.contains_key(&id)) =>
+                    {
+                        for prefix in &out.prefixes[&module_id] {
+                            out.by_id
+                                .entry(u.id.unwrap())
+                                .or_default()
+                                .push(format!("{prefix}::{}", u.name));
+                        }
+                        continue;
+                    }
                     ItemEnum::Use(u) if !u.is_glob => {
                         let Some(target) = resolve_through_uses(docs, child) else {
                             continue;
@@ -365,6 +382,21 @@ mod tests {
             .map(|item| item.name.clone())
             .collect();
         assert!(missing.is_empty(), "not importable: {missing:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn items_from_other_crates_get_the_local_reexport_path() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let (id, _) = docs
+            .paths
+            .iter()
+            .find(|(_, s)| s.path.join("::") == "axum_core::extract::from_ref::FromRef")
+            .expect("FromRef is referenced");
+        assert_eq!(
+            crate::client::items::best_path(&docs, id).as_deref(),
+            Some("axum::extract::FromRef")
+        );
         Ok(())
     }
 
