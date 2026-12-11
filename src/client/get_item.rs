@@ -1,6 +1,7 @@
 use crate::{
     client::{
-        items::{path_of, resolve_through_uses, type_impls},
+        get_docs::LoadedDocs,
+        items::{path_of, type_impls},
         render,
     },
     errors::Error,
@@ -73,7 +74,7 @@ pub(crate) struct ItemRecord {
 
 /// Look up a single item by its fully-qualified path, see [`find_item`].
 pub(crate) fn get_item(
-    docs: &rustdoc_types::Crate,
+    docs: &LoadedDocs,
     path: &[&str],
     verbosity: Verbosity,
 ) -> Result<ItemRecord, Error> {
@@ -110,44 +111,63 @@ pub(crate) fn get_item(
     Ok(record)
 }
 
-/// The item at `path`. Tries the canonical path first; falls back to walking
-/// module children from the crate root (following `pub use` chains) so
-/// re-export paths like `axum::Router` resolve to `axum::routing::Router`.
-/// `ItemNotFound` for paths that don't resolve, or that resolve into another
-/// crate (whose items aren't in this rustdoc JSON).
+/// The item at `path`: any path it can be imported by (`axum::Router`),
+/// rustdoc's canonical path (`axum::routing::Router`), or `Parent::member`
+/// for methods, associated items and variants. `ItemNotFound` for paths that
+/// don't resolve, or that resolve into another crate (whose items aren't in
+/// this rustdoc JSON).
 pub(crate) fn find_item<'a>(
-    docs: &'a rustdoc_types::Crate,
+    docs: &'a LoadedDocs,
     path: &[&str],
 ) -> Result<(Id, &'a rustdoc_types::Item), Error> {
     resolve_item(docs, path).ok_or_else(|| Error::ItemNotFound(path.join("::")))
 }
 
 pub(crate) fn resolve_item<'a>(
-    docs: &'a rustdoc_types::Crate,
+    docs: &'a LoadedDocs,
     path: &[&str],
 ) -> Option<(Id, &'a rustdoc_types::Item)> {
-    // Fast path: direct canonical lookup.
-    if let Some(id) = docs
+    resolve_items(docs, path).into_iter().next()
+}
+
+/// All items at `path`: a path can name a function and a module. Modules
+/// come last.
+pub(crate) fn resolve_items<'a>(
+    docs: &'a LoadedDocs,
+    path: &[&str],
+) -> Vec<(Id, &'a rustdoc_types::Item)> {
+    let item = |id: &Id| docs.index.get(id).map(|item| (*id, item));
+    let importable: Vec<_> = docs
+        .importable
+        .ids(&path.join("::"))
+        .iter()
+        .filter_map(item)
+        .collect();
+    if !importable.is_empty() {
+        return importable;
+    }
+    // Canonical paths can go through private modules, so they aren't all
+    // importable, but our own output uses them.
+    let mut canonical: Vec<_> = docs
         .paths
         .iter()
-        .find_map(|(id, s)| (s.path == path).then_some(*id))
-        && let Some(item) = docs.index.get(&id)
-    {
-        return Some((id, item));
-    }
-    // Slow path: walk from root, following `pub use` chains.
-    if let Some(found) = walk_from_root(docs, path) {
-        return Some(found);
+        .filter(|(_, summary)| summary.path == path)
+        .filter_map(|(id, _)| item(id))
+        .collect();
+    if !canonical.is_empty() {
+        canonical.sort_by_key(|(id, _)| *id);
+        return canonical;
     }
     // Methods, associated items and variants (`Type::method`,
-    // `Trait::method`, `Enum::Variant`) aren't in `paths` or module children,
-    // so look the last segment up on the parent item.
-    let (name, parent) = path.split_last()?;
-    if parent.is_empty() {
-        return None;
-    }
-    let (_, parent) = resolve_item(docs, parent)?;
-    find_member(docs, parent, name)
+    // `Trait::method`, `Enum::Variant`) have no path of their own, so look
+    // the last segment up on the parent item.
+    let Some((name, parent)) = path.split_last().filter(|(_, parent)| !parent.is_empty()) else {
+        return Vec::new();
+    };
+    resolve_item(docs, parent)
+        .and_then(|(_, parent)| find_member(docs, parent, name))
+        .into_iter()
+        .collect()
 }
 
 /// Find a member named `name` on a trait or type. For types, enum variants
@@ -181,44 +201,6 @@ fn find_member<'a>(
     inherent
         .chain(trait_impls)
         .find_map(|imp| imp.items.iter().find_map(named))
-}
-
-fn walk_from_root<'a>(
-    docs: &'a rustdoc_types::Crate,
-    path: &[&str],
-) -> Option<(Id, &'a rustdoc_types::Item)> {
-    // Strip the leading crate-name segment if present.
-    let crate_name = docs
-        .paths
-        .get(&docs.root)
-        .and_then(|s| s.path.first())
-        .map(String::as_str);
-    let segments: &[&str] = if path.first() == crate_name.as_ref() {
-        &path[1..]
-    } else {
-        path
-    };
-
-    let mut current = resolve_through_uses(docs, docs.index.get(&docs.root)?)?;
-    for segment in segments {
-        let ItemEnum::Module(m) = &current.inner else {
-            return None;
-        };
-        let mut next = None;
-        for child_id in &m.items {
-            let child = docs.index.get(child_id)?;
-            let name = match &child.inner {
-                ItemEnum::Use(u) => Some(u.name.as_str()),
-                _ => child.name.as_deref(),
-            };
-            if name == Some(segment) {
-                next = resolve_through_uses(docs, child);
-                break;
-            }
-        }
-        current = next?;
-    }
-    Some((current.id, current))
 }
 
 /// Rust code blocks in `docs`, the way rustdoc finds doctests: fenced blocks

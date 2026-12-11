@@ -1,4 +1,5 @@
 use crate::{
+    client::get_docs::LoadedDocs,
     client::{
         get_item::find_item,
         items::{full_path, summary_of, type_impls},
@@ -38,10 +39,7 @@ pub(crate) struct Method {
 ///   - Default trait methods that the impl doesn't override aren't repeated
 ///     here; call `get_item` on the trait to see them.
 ///   - Only function-shaped items are returned (no associated consts/types).
-pub(crate) fn list_methods(
-    docs: &rustdoc_types::Crate,
-    type_path: &[&str],
-) -> Result<Vec<Method>, Error> {
+pub(crate) fn list_methods(docs: &LoadedDocs, type_path: &[&str]) -> Result<Vec<Method>, Error> {
     let (type_id, item) = find_item(docs, type_path)?;
     let impls = type_impls(docs, item).ok_or_else(|| Error::wrong_kind(type_path, "type"))?;
 

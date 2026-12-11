@@ -1,4 +1,5 @@
 use crate::{
+    client::get_docs::LoadedDocs,
     client::{
         get_item::find_item,
         items::{full_path, type_impls},
@@ -24,10 +25,7 @@ pub(crate) struct Impl {
 
 /// List the traits implemented by the type at `type_path`: a struct, enum,
 /// union or primitive, the only kinds rustdoc records impls for directly.
-pub(crate) fn list_impls(
-    docs: &rustdoc_types::Crate,
-    type_path: &[&str],
-) -> Result<Vec<Impl>, Error> {
+pub(crate) fn list_impls(docs: &LoadedDocs, type_path: &[&str]) -> Result<Vec<Impl>, Error> {
     let (_id, item) = find_item(docs, type_path)?;
     let mut out: Vec<Impl> = type_impls(docs, item)
         .ok_or_else(|| Error::wrong_kind(type_path, "type"))?

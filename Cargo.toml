@@ -43,6 +43,8 @@ zstd = "0.14.5"
 regex = "1.13.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+trustfall = "0.8"
+trustfall-rustdoc-adapter = "61"
 
 [dev-dependencies]
 # The server test talks to it through an rmcp client.

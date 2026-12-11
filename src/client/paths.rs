@@ -1,0 +1,205 @@
+//! The paths an item can be imported by.
+//!
+//! Re-exports inside the crate (renames, globs, shadowing, private modules)
+//! are resolved by `trustfall-rustdoc-adapter`, the engine behind
+//! cargo-semver-checks. What it doesn't cover is added here: item kinds its
+//! schema lacks (type aliases, primitives), and re-exports from other crates,
+//! for which we only know where a `pub use` sits.
+
+use crate::client::items::resolve_through_uses;
+use rustdoc_types::{Crate, Id, ItemEnum, Visibility};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+use trustfall::FieldValue;
+use trustfall_rustdoc_adapter::{PackageIndex, RustdocAdapter};
+
+const QUERY: &str = r#"
+{
+    Crate {
+        item {
+            ... on Importable {
+                id @output
+                importable_path {
+                    path @output
+                }
+            }
+        }
+    }
+}"#;
+
+#[derive(Debug, Default)]
+pub(crate) struct ImportablePaths {
+    /// Shortest path first.
+    by_id: HashMap<Id, Vec<String>>,
+    /// A path can name several items: `axum::serve` is a function and a
+    /// module. Modules come last.
+    by_path: HashMap<String, Vec<Id>>,
+    /// Paths under which a module's direct children are visible: its own
+    /// paths, and those of modules that glob-import it.
+    prefixes: HashMap<Id, Vec<String>>,
+    /// The module each item sits in.
+    parents: HashMap<Id, Id>,
+}
+
+impl ImportablePaths {
+    pub(crate) fn new(docs: &Crate) -> Self {
+        let mut out = Self::default();
+        for (id, path) in trustfall_paths(docs) {
+            out.by_id.entry(id).or_default().push(path);
+        }
+
+        let modules = || {
+            docs.index.values().filter_map(|item| match &item.inner {
+                ItemEnum::Module(m) => Some((item.id, m)),
+                _ => None,
+            })
+        };
+        for (module_id, m) in modules() {
+            for child in &m.items {
+                out.parents.insert(*child, module_id);
+            }
+        }
+        // Modules that glob-import a module, keyed by the imported module.
+        let mut globbed_into: HashMap<Id, Vec<Id>> = HashMap::new();
+        for (module_id, m) in modules() {
+            for child in m.items.iter().filter_map(|id| docs.index.get(id)) {
+                if let ItemEnum::Use(u) = &child.inner
+                    && u.is_glob
+                    && let Some(target) = u.id
+                {
+                    globbed_into.entry(target).or_default().push(module_id);
+                }
+            }
+        }
+        for (module_id, _) in modules() {
+            let mut prefixes = Vec::new();
+            out.collect_prefixes(module_id, &globbed_into, &mut HashSet::new(), &mut prefixes);
+            prefixes.sort();
+            prefixes.dedup();
+            out.prefixes.insert(module_id, prefixes);
+        }
+
+        // shortcut: glob shadowing is ignored for the kinds trustfall doesn't
+        // model, drop this once its schema has type aliases.
+        for (module_id, m) in modules() {
+            for child in m.items.iter().filter_map(|id| docs.index.get(id)) {
+                let (name, target) = match &child.inner {
+                    ItemEnum::Use(u) if !u.is_glob => {
+                        let Some(target) = resolve_through_uses(docs, child) else {
+                            continue;
+                        };
+                        (u.name.as_str(), target)
+                    }
+                    ItemEnum::Use(_) => continue,
+                    _ => match child.name.as_deref() {
+                        Some(name) => (name, child),
+                        None => continue,
+                    },
+                };
+                if child.visibility != Visibility::Public || !unmodelled(&target.inner) {
+                    continue;
+                }
+                for prefix in &out.prefixes[&module_id] {
+                    out.by_id
+                        .entry(target.id)
+                        .or_default()
+                        .push(format!("{prefix}::{name}"));
+                }
+            }
+        }
+
+        for (id, paths) in &mut out.by_id {
+            paths.sort_by(|a, b| {
+                a.matches("::")
+                    .count()
+                    .cmp(&b.matches("::").count())
+                    .then(a.cmp(b))
+            });
+            paths.dedup();
+            for path in paths.iter() {
+                out.by_path.entry(path.clone()).or_default().push(*id);
+            }
+        }
+        let is_module = |id: &Id| {
+            matches!(
+                docs.index.get(id).map(|i| &i.inner),
+                Some(ItemEnum::Module(_))
+            )
+        };
+        for ids in out.by_path.values_mut() {
+            ids.sort_by_key(|id| (is_module(id), *id));
+        }
+        out
+    }
+
+    fn collect_prefixes(
+        &self,
+        module: Id,
+        globbed_into: &HashMap<Id, Vec<Id>>,
+        seen: &mut HashSet<Id>,
+        out: &mut Vec<String>,
+    ) {
+        if !seen.insert(module) {
+            return;
+        }
+        out.extend(self.of(&module).iter().cloned());
+        for importer in globbed_into.get(&module).into_iter().flatten() {
+            self.collect_prefixes(*importer, globbed_into, seen, out);
+        }
+    }
+
+    /// Paths `id` can be imported by, shortest first. Empty for items that
+    /// can't be imported: members, impls, items only in private modules.
+    pub(crate) fn of(&self, id: &Id) -> &[String] {
+        self.by_id.get(id).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Items importable as `path`, modules last.
+    pub(crate) fn ids(&self, path: &str) -> &[Id] {
+        self.by_path
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Paths under which the siblings of `child` are visible: where the
+    /// module it sits in can be reached, directly or through a glob.
+    pub(crate) fn prefixes_of_parent(&self, child: &Id) -> &[String] {
+        self.parents
+            .get(child)
+            .and_then(|module| self.prefixes.get(module))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
+
+/// Item kinds that can be imported but aren't in trustfall's schema.
+fn unmodelled(inner: &ItemEnum) -> bool {
+    matches!(
+        inner,
+        ItemEnum::TypeAlias(_)
+            | ItemEnum::TraitAlias(_)
+            | ItemEnum::Primitive(_)
+            | ItemEnum::ExternType
+    )
+}
+
+fn trustfall_paths(docs: &Crate) -> Vec<(Id, String)> {
+    let index = PackageIndex::from_crate(docs);
+    let adapter = RustdocAdapter::new(&index, None);
+    let rows = trustfall::execute_query(
+        RustdocAdapter::schema(),
+        Arc::new(&adapter),
+        QUERY,
+        BTreeMap::<Arc<str>, FieldValue>::new(),
+    )
+    .expect("the query matches the adapter's schema");
+    rows.filter_map(|row| {
+        let id = row["id"].as_str()?.parse().ok()?;
+        let path: Vec<&str> = row["path"].as_vec_with(FieldValue::as_str)?;
+        Some((Id(id), path.join("::")))
+    })
+    .collect()
+}

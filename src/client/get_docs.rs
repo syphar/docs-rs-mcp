@@ -1,5 +1,5 @@
 use crate::{
-    client::{Download, dir_for_crate, download},
+    client::{Download, dir_for_crate, download, paths::ImportablePaths},
     context::{Context, DocsKey},
     errors::Error,
 };
@@ -28,6 +28,8 @@ const REVALIDATE_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 #[derive(Debug)]
 pub(crate) struct LoadedDocs {
     docs: rustdoc_types::Crate,
+    /// The paths each item can be imported by.
+    pub(crate) importable: ImportablePaths,
     pub(crate) requested_target: Option<String>,
     pub(crate) resolved_target: Option<String>,
     pub(crate) target_fallback: bool,
@@ -53,6 +55,29 @@ pub(crate) struct TargetResolution {
 }
 
 impl LoadedDocs {
+    /// Builds the path index, off the async runtime.
+    pub(crate) async fn new(
+        docs: rustdoc_types::Crate,
+        requested_target: Option<String>,
+        resolved_target: Option<String>,
+        target_fallback: bool,
+    ) -> Result<Self> {
+        let (docs, importable) = spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let importable = ImportablePaths::new(&docs);
+            debug!(items = docs.index.len(), elapsed = ?started.elapsed(), "built path index");
+            (docs, importable)
+        })
+        .await?;
+        Ok(Self {
+            docs,
+            importable,
+            requested_target,
+            resolved_target,
+            target_fallback,
+        })
+    }
+
     pub(crate) fn target_resolution(&self) -> TargetResolution {
         TargetResolution {
             requested_target: self.requested_target.clone(),
@@ -235,12 +260,14 @@ pub(crate) async fn get_docs(
             // unsupported-version error precisely instead of a raw parse error.
             match parse_rustdoc_json(&path).await {
                 Ok(docs) if SUPPORTED_FORMAT_VERSIONS.contains(&docs.format_version) => {
-                    Ok(Arc::new(LoadedDocs {
+                    let docs = LoadedDocs::new(
                         docs,
-                        requested_target: target.map(str::to_string),
+                        target.map(str::to_string),
                         resolved_target,
                         target_fallback,
-                    }))
+                    )
+                    .await?;
+                    Ok(Arc::new(docs))
                 }
                 Ok(docs) => Err(Error::unsupported_format(
                     krate,

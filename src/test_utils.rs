@@ -1,5 +1,5 @@
 use crate::{
-    client::get_docs::parse_rustdoc_json,
+    client::get_docs::{LoadedDocs, parse_rustdoc_json},
     context::{Config, Context},
 };
 use anyhow::{Result, bail};
@@ -52,8 +52,8 @@ pub(crate) fn fixture(path: impl AsRef<Path>) -> Result<PathBuf> {
     }
 }
 
-pub(crate) async fn docs_fixture(path: impl AsRef<Path>) -> Result<rustdoc_types::Crate> {
+pub(crate) async fn docs_fixture(path: impl AsRef<Path>) -> Result<LoadedDocs> {
     let path = fixture(path)?;
 
-    parse_rustdoc_json(&path).await
+    LoadedDocs::new(parse_rustdoc_json(&path).await?, None, None, false).await
 }

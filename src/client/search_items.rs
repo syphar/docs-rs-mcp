@@ -1,10 +1,10 @@
 use crate::{
-    client::items::{path_of, resolve_through_uses},
+    client::{get_docs::LoadedDocs, items::path_of},
     types::rustdoc_types::ItemKind,
 };
 use rustdoc_types::{Id, ItemEnum, Type};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Match {
@@ -48,36 +48,20 @@ impl Reexport {
 }
 
 pub(crate) fn search(
-    docs: &rustdoc_types::Crate,
+    docs: &LoadedDocs,
     query: Option<&str>,
     kind_filter: Option<ItemKind>,
 ) -> Vec<Match> {
     let query_lower = query.map(|q| q.to_lowercase());
     let member_paths = member_paths(docs);
 
-    let items = docs.index.values().filter_map(|item| {
-        // Re-exports are collected separately below.
-        if matches!(item.inner, ItemEnum::Use(_)) {
-            return None;
-        }
-        let path = match (docs.paths.get(&item.id), member_paths.get(&item.id)) {
-            (Some(summary), _) => summary.path.join("::"),
-            // Members of impls on unnamed types can't be looked up.
-            (None, Some(member_path)) => member_path.clone()?,
-            (None, None) => item.name.clone()?,
-        };
-        Some(Match {
-            id: item.id,
-            name: item.name.clone().unwrap_or_default(),
-            path,
-            kind: item.inner.item_kind().into(),
-            aliases: aliases_of(item),
-            reexport: None,
-        })
-    });
+    let items = docs
+        .index
+        .values()
+        .flat_map(|item| item_matches(docs, &member_paths, item));
 
     let mut matches: Vec<Match> = items
-        .chain(reexports(docs))
+        .chain(external_reexports(docs))
         .filter(|m| {
             kind_filter.is_none_or(|kind| kind == m.kind)
                 && matches_query(query_lower.as_deref(), m)
@@ -112,18 +96,71 @@ pub(crate) fn search(
     matches
 }
 
+/// One match per path the item can be imported by. Paths other than
+/// rustdoc's canonical one are marked as re-exports. Items that can't be
+/// imported are listed under their canonical or `Parent::member` path.
+fn item_matches(
+    docs: &LoadedDocs,
+    member_paths: &HashMap<Id, Option<String>>,
+    item: &rustdoc_types::Item,
+) -> Vec<Match> {
+    // Re-exports show up as paths of the item they point at.
+    if matches!(item.inner, ItemEnum::Use(_)) {
+        return Vec::new();
+    }
+    let new = |name: String, path: String, reexport: bool| Match {
+        id: item.id,
+        name,
+        path,
+        kind: item.inner.item_kind().into(),
+        aliases: aliases_of(item),
+        reexport: reexport.then(|| reexport_info(docs, item)),
+    };
+    let canonical = path_of(docs, &item.id);
+
+    let importable = docs.importable.of(&item.id);
+    if !importable.is_empty() {
+        return importable
+            .iter()
+            .map(|path| {
+                let name = path.rsplit("::").next().unwrap_or(path).to_string();
+                new(name, path.clone(), canonical.as_ref() != Some(path))
+            })
+            .collect();
+    }
+
+    let path = match (canonical, member_paths.get(&item.id)) {
+        (Some(canonical), _) => Some(canonical),
+        // Members of impls on unnamed types can't be looked up.
+        (None, Some(member_path)) => member_path.clone(),
+        (None, None) => item.name.clone(),
+    };
+    path.map(|path| new(item.name.clone().unwrap_or_default(), path, false))
+        .into_iter()
+        .collect()
+}
+
+/// The shortest path `id` can be imported by, or its canonical path.
+pub(crate) fn best_path(docs: &LoadedDocs, id: &Id) -> Option<String> {
+    docs.importable
+        .of(id)
+        .first()
+        .cloned()
+        .or_else(|| path_of(docs, id))
+}
+
 /// `Parent::name` paths for methods, associated items and enum variants, which
 /// rustdoc leaves out of `paths`. `get_item` resolves the same form. Members
 /// of impls whose `Self` type has no path (e.g. `&mut T`) map to `None`.
-fn member_paths(docs: &rustdoc_types::Crate) -> HashMap<Id, Option<String>> {
+fn member_paths(docs: &LoadedDocs) -> HashMap<Id, Option<String>> {
     let mut out = HashMap::new();
     for item in docs.index.values() {
         let (parent, members) = match &item.inner {
-            ItemEnum::Trait(t) => (path_of(docs, &item.id), &t.items),
-            ItemEnum::Enum(e) => (path_of(docs, &item.id), &e.variants),
+            ItemEnum::Trait(t) => (best_path(docs, &item.id), &t.items),
+            ItemEnum::Enum(e) => (best_path(docs, &item.id), &e.variants),
             ItemEnum::Impl(imp) => match &imp.for_ {
                 Type::ResolvedPath(p) if imp.blanket_impl.is_none() => {
-                    (path_of(docs, &p.id), &imp.items)
+                    (best_path(docs, &p.id), &imp.items)
                 }
                 _ => (None, &imp.items),
             },
@@ -193,141 +230,33 @@ fn extract_quoted_strings(s: &str) -> Vec<String> {
     out
 }
 
-/// Items reachable through `pub use`, under the re-export's path.
-fn reexports(docs: &rustdoc_types::Crate) -> Vec<Match> {
-    let mut out = Vec::new();
-    let parents = parent_module_paths(docs);
-
-    let use_ids: Vec<Id> = docs
-        .index
-        .iter()
-        .filter(|(_, item)| matches!(item.inner, ItemEnum::Use(_)))
-        .map(|(id, _)| *id)
-        .collect();
-
-    for use_id in use_ids {
-        let parent_path = parents.get(&use_id).cloned().unwrap_or_default();
-        // Per-top-level visited set: cycle protection without preventing a
-        // given Use from being emitted under multiple distinct paths.
-        let mut visited = HashSet::new();
-        expand_use(docs, use_id, &parent_path, &mut visited, &mut out);
-    }
-    out
-}
-
-fn expand_use(
-    docs: &rustdoc_types::Crate,
-    use_id: Id,
-    prefix: &str,
-    visited: &mut HashSet<Id>,
-    out: &mut Vec<Match>,
-) {
-    if !visited.insert(use_id) {
-        return;
-    }
-
-    let Some(item) = docs.index.get(&use_id) else {
-        return;
-    };
-    let ItemEnum::Use(u) = &item.inner else {
-        return;
-    };
-    let Some(target_id) = u.id else {
-        // rustdoc couldn't resolve the re-export at all.
-        return;
-    };
-    let Some(target) = docs.index.get(&target_id) else {
-        // Target lives in an external crate.
-        if !u.is_glob {
-            emit_external_reexport(docs, target_id, &u.name, prefix, out);
-        }
-        // External globs are surfaced separately via `unexpanded_external_globs`;
-        // the caller (the AI) can follow up by searching the source crate.
-        return;
-    };
-
-    if !u.is_glob {
-        emit_reexport(docs, target, &u.name, prefix, out);
-        // Re-export chains: `pub use a::b;` where `b` is itself a `use`.
-        if matches!(target.inner, ItemEnum::Use(_)) {
-            let new_prefix = join_path(prefix, &u.name);
-            expand_use(docs, target_id, &new_prefix, visited, out);
-        }
-        return;
-    }
-
-    // Glob in-index: target must be a module. Enumerate its children at `prefix`.
-    expand_module(docs, target_id, prefix, visited, out);
-}
-
-fn expand_module(
-    docs: &rustdoc_types::Crate,
-    module_id: Id,
-    prefix: &str,
-    visited: &mut HashSet<Id>,
-    out: &mut Vec<Match>,
-) {
-    let Some(item) = docs.index.get(&module_id) else {
-        return;
-    };
-    let ItemEnum::Module(m) = &item.inner else {
-        return;
-    };
-    for child_id in &m.items {
-        let Some(child) = docs.index.get(child_id) else {
-            continue;
-        };
-        if matches!(child.inner, ItemEnum::Use(_)) {
-            expand_use(docs, *child_id, prefix, visited, out);
-        } else {
-            let Some(name) = child.name.as_deref() else {
-                continue;
+/// Non-glob `pub use` of items from other crates. Only their path summary is
+/// in this crate's JSON, so the match points at the source crate.
+fn external_reexports(docs: &LoadedDocs) -> impl Iterator<Item = Match> {
+    docs.index
+        .values()
+        .filter_map(|item| {
+            let ItemEnum::Use(u) = &item.inner else {
+                return None;
             };
-            emit_reexport(docs, child, name, prefix, out);
-        }
-    }
-}
-
-fn emit_reexport(
-    docs: &rustdoc_types::Crate,
-    target: &rustdoc_types::Item,
-    name: &str,
-    prefix: &str,
-    out: &mut Vec<Match>,
-) {
-    let Some(resolved) = resolve_through_uses(docs, target) else {
-        return;
-    };
-    out.push(Match {
-        id: resolved.id,
-        name: name.to_string(),
-        path: join_path(prefix, name),
-        kind: resolved.inner.item_kind().into(),
-        aliases: aliases_of(resolved),
-        reexport: Some(reexport_info(docs, resolved)),
-    });
-}
-
-fn emit_external_reexport(
-    docs: &rustdoc_types::Crate,
-    target_id: Id,
-    name: &str,
-    prefix: &str,
-    out: &mut Vec<Match>,
-) {
-    let Some(summary) = docs.paths.get(&target_id) else {
-        return;
-    };
-    let ext = docs.external_crates.get(&summary.crate_id);
-    out.push(Match {
-        id: target_id,
-        name: name.to_string(),
-        path: join_path(prefix, name),
-        kind: summary.kind.into(),
-        // Cross-crate items only have a path summary, no attrs.
-        aliases: Vec::new(),
-        reexport: Some(Reexport::from_external(ext)),
-    });
+            let target_id = u.id?;
+            if u.is_glob || docs.index.contains_key(&target_id) {
+                return None;
+            }
+            let summary = docs.paths.get(&target_id)?;
+            let ext = docs.external_crates.get(&summary.crate_id);
+            let prefixes = docs.importable.prefixes_of_parent(&item.id);
+            Some(prefixes.iter().map(move |prefix| Match {
+                id: target_id,
+                name: u.name.clone(),
+                path: format!("{prefix}::{}", u.name),
+                kind: summary.kind.into(),
+                // Cross-crate items only have a path summary, no attrs.
+                aliases: Vec::new(),
+                reexport: Some(Reexport::from_external(ext)),
+            }))
+        })
+        .flatten()
 }
 
 /// A `pub use ...::*` glob in the searched crate that pulls items from an
@@ -379,16 +308,15 @@ impl UnexpandedExternalGlob {
 /// Glob re-exports of external crates that this server doesn't expand
 /// in-place. One entry per glob occurrence (a single source crate may
 /// appear multiple times under different prefixes).
-pub(crate) fn unexpanded_external_globs(
-    docs: &rustdoc_types::Crate,
-) -> Vec<UnexpandedExternalGlob> {
-    let parents = parent_module_paths(docs);
+pub(crate) fn unexpanded_external_globs(docs: &LoadedDocs) -> Vec<UnexpandedExternalGlob> {
     let mut result: Vec<UnexpandedExternalGlob> = docs
         .index
-        .iter()
-        .filter_map(|(id, item)| {
-            let prefix = parents.get(id).map(String::as_str).unwrap_or_default();
-            UnexpandedExternalGlob::of(docs, item, prefix)
+        .values()
+        .flat_map(|item| {
+            docs.importable
+                .prefixes_of_parent(&item.id)
+                .iter()
+                .filter_map(|prefix| UnexpandedExternalGlob::of(docs, item, prefix))
         })
         .collect();
     result.sort_by(|a, b| {
@@ -397,26 +325,6 @@ pub(crate) fn unexpanded_external_globs(
             .then_with(|| a.source_crate.cmp(&b.source_crate))
     });
     result
-}
-
-/// Canonical path of the module each item sits in, keyed by the item's id.
-fn parent_module_paths(docs: &rustdoc_types::Crate) -> HashMap<Id, String> {
-    docs.index
-        .values()
-        .filter_map(|item| match &item.inner {
-            ItemEnum::Module(m) => Some((m, path_of(docs, &item.id)?)),
-            _ => None,
-        })
-        .flat_map(|(m, path)| m.items.iter().map(move |child| (*child, path.clone())))
-        .collect()
-}
-
-fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{prefix}::{name}")
-    }
 }
 
 pub(crate) fn reexport_info(docs: &rustdoc_types::Crate, target: &rustdoc_types::Item) -> Reexport {
@@ -571,15 +479,11 @@ mod tests {
                 "axum::handler::Handler",
                 "axum::handler::HandlerWithoutStateExt",
                 "axum::middleware::IntoMapRequestResult",
-                "axum::middleware::map_request::IntoMapRequestResult",
                 "axum::middleware::map_request::private::Sealed",
                 "axum::response::IntoResponse",
                 "axum::response::IntoResponseParts",
                 "axum::serve::Listener",
                 "axum::serve::ListenerExt",
-                "axum::serve::listener::Listener",
-                "axum::serve::listener::ListenerExt",
-                "axum::service_ext::ServiceExt",
             ]
         );
 

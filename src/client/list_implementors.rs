@@ -1,4 +1,5 @@
 use crate::{
+    client::get_docs::LoadedDocs,
     client::{get_item::find_item, items::full_path, render},
     errors::Error,
 };
@@ -28,7 +29,7 @@ pub(crate) struct Implementor {
 ///     blanket's `for_` (typically a generic param), so `type_path` will be
 ///     `None`; `signature` shows the bounds.
 pub(crate) fn list_implementors(
-    docs: &rustdoc_types::Crate,
+    docs: &LoadedDocs,
     trait_path: &[&str],
 ) -> Result<Vec<Implementor>, Error> {
     let (_id, item) = find_item(docs, trait_path)?;
