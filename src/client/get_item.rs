@@ -212,6 +212,26 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
     })
 }
 
+/// The other crate's item that `path` re-exports by name
+/// (`pub use tower_service::Service;` at `tower::Service`).
+pub(crate) fn external_target(docs: &LoadedDocs, path: &[&str]) -> Option<Id> {
+    let (name, parent) = path.split_last()?;
+    resolve_items(docs, parent)
+        .into_iter()
+        .find_map(|(_, item)| match &item.inner {
+            ItemEnum::Module(m) => m
+                .items
+                .iter()
+                .find_map(|id| match &docs.index.get(id)?.inner {
+                    ItemEnum::Use(u) if !u.is_glob && u.name == *name => {
+                        u.id.filter(|target| !docs.index.contains_key(target))
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        })
+}
+
 pub(crate) fn resolve_item<'a>(
     docs: &'a LoadedDocs,
     path: &[&str],

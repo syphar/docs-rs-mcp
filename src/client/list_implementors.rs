@@ -1,6 +1,10 @@
 use crate::{
     client::get_docs::LoadedDocs,
-    client::{get_item::find_item, items::full_path, render},
+    client::{
+        get_item::{external_target, find_item},
+        items::full_path,
+        render,
+    },
     errors::Error,
 };
 use rustdoc_types::{ItemEnum, Type};
@@ -49,30 +53,55 @@ pub(crate) fn list_implementors(
     let mut out: Vec<Implementor> = t
         .implementations
         .iter()
-        .filter_map(|impl_id| {
-            let impl_item = docs.index.get(impl_id)?;
-            let ItemEnum::Impl(imp) = &impl_item.inner else {
-                return None;
-            };
-            let type_path = match &imp.for_ {
-                Type::ResolvedPath(p) => Some(full_path(docs, p)),
-                _ => None,
-            };
-            Some(Implementor {
-                type_path,
-                signature: render::impl_header(imp),
-            })
+        .filter_map(|impl_id| match &docs.index.get(impl_id)?.inner {
+            ItemEnum::Impl(imp) => Some(implementor(docs, imp)),
+            _ => None,
         })
         .collect();
-    out.sort_by(|a, b| {
-        a.type_path
-            .cmp(&b.type_path)
-            .then_with(|| a.signature.cmp(&b.signature))
-    });
+    sort(&mut out);
     Ok(Implementors {
         sealed: docs.importable.is_sealed(&id),
         implementors: out,
     })
+}
+
+/// Impls in this crate of a trait it re-exports from another crate
+/// (`tower::Service` is `pub use tower_service::Service`). The trait's own
+/// docs, where the lookup continues, don't know about them.
+pub(crate) fn implementors_of_reexport(docs: &LoadedDocs, trait_path: &[&str]) -> Vec<Implementor> {
+    let Some(trait_id) = external_target(docs, trait_path) else {
+        return Vec::new();
+    };
+    docs.index
+        .values()
+        .filter_map(|item| match &item.inner {
+            ItemEnum::Impl(imp) if imp.trait_.as_ref().is_some_and(|t| t.id == trait_id) => {
+                Some(implementor(docs, imp))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn implementor(docs: &LoadedDocs, imp: &rustdoc_types::Impl) -> Implementor {
+    let type_path = match &imp.for_ {
+        Type::ResolvedPath(p) => Some(full_path(docs, p)),
+        _ => None,
+    };
+    Implementor {
+        type_path,
+        signature: render::impl_header(imp),
+    }
+}
+
+/// By type, then header; without duplicates.
+pub(crate) fn sort(implementors: &mut Vec<Implementor>) {
+    implementors.sort_by(|a, b| {
+        a.type_path
+            .cmp(&b.type_path)
+            .then_with(|| a.signature.cmp(&b.signature))
+    });
+    implementors.dedup_by(|a, b| a.signature == b.signature && a.type_path == b.type_path);
 }
 
 #[cfg(test)]
@@ -80,6 +109,21 @@ mod tests {
     use super::*;
     use crate::test_utils::docs_fixture;
     use anyhow::Result;
+
+    #[tokio::test]
+    async fn implementors_of_a_trait_reexported_from_another_crate() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        // `pub use axum_core::extract::FromRequestParts;`, implemented by axum's
+        // extractors.
+        let local = implementors_of_reexport(&docs, &["axum", "extract", "FromRequestParts"]);
+        let types: Vec<_> = local
+            .iter()
+            .filter_map(|i| i.type_path.as_deref())
+            .collect();
+        assert!(types.contains(&"axum::extract::Query"), "{types:?}");
+        assert!(implementors_of_reexport(&docs, &["axum", "handler", "Handler"]).is_empty());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_handler_implementors() -> Result<()> {

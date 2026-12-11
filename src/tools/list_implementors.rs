@@ -42,11 +42,18 @@ pub(crate) async fn handle(
     context: &Context,
     args: ListImplementorsArgs,
 ) -> Result<CallToolResult, McpError> {
-    let (docs, implementors, source) =
+    let path: Vec<&str> = args.trait_path.split("::").collect();
+    let local =
+        list_implementors::implementors_of_reexport(&*args.docs.load(context).await?, &path);
+    let (docs, mut implementors, source) =
         query_following_reexports(context, &args.docs, &args.trait_path, |docs, path| {
             list_implementors::list_implementors(docs, path)
         })
         .await?;
+    if source.is_some() && !local.is_empty() {
+        implementors.implementors.extend(local);
+        list_implementors::sort(&mut implementors.implementors);
+    }
 
     render_response(ListImplementorsResult {
         target: docs.target_resolution(),
