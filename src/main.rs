@@ -138,6 +138,9 @@ async fn run(command: Option<Command>, config: Config, config_file: &Path) -> Re
         let tool = argv.next().unwrap_or_default().replace('-', "_");
         let arguments = serde_json::to_string(&argv.collect::<Vec<_>>())?;
         let result = command.run(&context).await;
+        // The process ends right after this: freeing the loaded docs one by
+        // one only costs time (a quarter of a warm aws-sdk-ec2 call).
+        std::mem::forget(context);
         usage::log_tool_call("cli", &tool, &arguments, result.as_ref(), started.elapsed());
         match result {
             Ok(result) => {
