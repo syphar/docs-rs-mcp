@@ -1,11 +1,24 @@
 use crate::{
+    client::get_docs::LoadedDocs,
     client::{get_docs::TargetResolution, search_items},
     context::Context,
-    tools::{DocsArgs, MAX_HOPS, render_response},
+    tools::{DocsArgs, render_response},
     types::rustdoc_types::ItemKind,
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;
+use std::{
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
+    sync::Arc,
+};
+
+/// A crate that search reached through re-exports.
+struct Visit {
+    /// Its docs, `None` when they couldn't be loaded.
+    loaded: Option<(Arc<LoadedDocs>, semver::Version)>,
+    /// `(path there, path in the searched crate)` for every re-export of it.
+    mappings: Vec<(String, String)>,
+}
 
 #[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct SearchItemsArgs {
@@ -70,50 +83,64 @@ pub(crate) async fn handle(
     // Search the crates this one re-exports from, and theirs in turn (bevy ->
     // bevy_internal -> bevy_ecs), mapping the paths back:
     // `futures_util::future::join_all` is `futures::future::join_all`.
-    let mut unexpanded_external_globs = Vec::new();
-    let mut pending =
-        search_items::source_crates(search_items::external_sources(&docs), |p| Some(p.into()));
-    let unexpanded = |source: search_items::SourceCrate| {
-        source
+    // Every crate reached is loaded once; reaching it again through another
+    // re-export only adds paths. Crate dependencies have no cycles, so this
+    // ends; `visited` also guards against malformed docs.
+    let mut visited: BTreeMap<(String, Option<String>), Visit> = BTreeMap::new();
+    let mut queue: VecDeque<_> =
+        search_items::source_crates(search_items::external_sources(&docs), |p| vec![p.into()])
+            .into();
+    while let Some(source) = queue.pop_front() {
+        let visit = match visited.entry((source.krate.clone(), source.version.clone())) {
+            Entry::Occupied(visit) => visit.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Visit {
+                loaded: args
+                    .docs
+                    .load_other(context, &source.krate, source.version.as_deref())
+                    .await,
+                mappings: Vec::new(),
+            }),
+        };
+        let new: Vec<_> = source
             .mappings
             .into_iter()
-            .map(move |(_, prefix)| search_items::UnexpandedExternalGlob {
-                prefix,
-                source_crate: source.krate.clone(),
-                source_version: source.version.clone(),
-            })
-    };
-    for _ in 0..MAX_HOPS {
-        let mut next = Vec::new();
-        for source in pending {
-            let Some((other, version)) = args
-                .docs
-                .load_other(context, &source.krate, source.version.as_deref())
-                .await
-            else {
-                unexpanded_external_globs.extend(unexpanded(source));
-                continue;
-            };
-            for mut m in search_items::search(&other, query, args.kind) {
-                let Some(path) = search_items::map_path(&m.path, &source.mappings) else {
-                    continue;
-                };
-                m.path = path;
-                m.reexport = Some(search_items::Reexport {
-                    source_crate: Some(source.krate.clone()),
-                    source_version: Some(version.to_string()),
-                });
-                items.push(m);
-            }
-            next.extend(search_items::source_crates(
-                search_items::external_sources(&other),
-                |p| search_items::map_path(p, &source.mappings),
+            .filter(|m| !visit.mappings.contains(m))
+            .collect();
+        if let Some((other, _)) = &visit.loaded {
+            queue.extend(search_items::source_crates(
+                search_items::external_sources(other),
+                |p| search_items::map_paths(p, &new),
             ));
         }
-        pending = next;
+        visit.mappings.extend(new);
     }
-    // Deeper than `MAX_HOPS`: listed, not searched.
-    unexpanded_external_globs.extend(pending.into_iter().flat_map(unexpanded));
+
+    let mut unexpanded_external_globs = Vec::new();
+    for ((krate, version), visit) in visited {
+        let Some((other, loaded_version)) = visit.loaded else {
+            unexpanded_external_globs.extend(visit.mappings.into_iter().map(|(_, prefix)| {
+                search_items::UnexpandedExternalGlob {
+                    prefix,
+                    source_crate: krate.clone(),
+                    source_version: version.clone(),
+                }
+            }));
+            continue;
+        };
+        // `futures_util::future::join_all` is `futures::future::join_all`.
+        for mut m in search_items::search(&other, query, args.kind) {
+            let paths = search_items::map_paths(&m.path, &visit.mappings);
+            m.reexport = Some(search_items::Reexport {
+                source_crate: Some(krate.clone()),
+                source_version: Some(loaded_version.to_string()),
+            });
+            items.extend(
+                paths
+                    .into_iter()
+                    .map(|path| search_items::Match { path, ..m.clone() }),
+            );
+        }
+    }
     search_items::sort_matches(query, &mut items);
     items.dedup_by(|a, b| a.path == b.path && a.kind == b.kind);
     let total_matches = items.len();

@@ -8,7 +8,7 @@ use crate::{
 use rustdoc_types::{Id, ItemEnum};
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Match {
     pub(crate) id: Id,
     pub(crate) name: String,
@@ -29,7 +29,7 @@ pub(crate) struct Match {
     pub(crate) reexport: Option<Reexport>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Reexport {
     /// Package name of the crate where the original item is defined, as
     /// docs.rs and crates.io know it. `None` if it lives in the same crate as
@@ -332,42 +332,45 @@ pub(crate) struct SourceCrate {
 }
 
 /// Group `sources` by crate, so each is searched once. `map` turns a prefix
-/// into a path of the searched crate; sources it can't map are dropped.
+/// into the paths it has in the searched crate; unmapped sources are dropped.
 pub(crate) fn source_crates(
     sources: Vec<ExternalSource>,
-    map: impl Fn(&str) -> Option<String>,
+    map: impl Fn(&str) -> Vec<String>,
 ) -> Vec<SourceCrate> {
     let mut out: Vec<SourceCrate> = Vec::new();
     for source in sources {
-        let Some(prefix) = map(&source.prefix) else {
-            continue;
-        };
-        let mapping = (source.source_path, prefix);
+        let mappings = map(&source.prefix)
+            .into_iter()
+            .map(|prefix| (source.source_path.clone(), prefix));
         match out
             .iter_mut()
             .find(|c| c.krate == source.source_crate && c.version == source.source_version)
         {
-            Some(existing) => existing.mappings.push(mapping),
+            Some(existing) => existing.mappings.extend(mappings),
             None => out.push(SourceCrate {
                 krate: source.source_crate,
                 version: source.source_version,
-                mappings: vec![mapping],
+                mappings: mappings.collect(),
             }),
         }
     }
+    out.retain(|c| !c.mappings.is_empty());
     out
 }
 
-/// `path` of a source crate as a path of the searched crate, through the
-/// first mapping it lies under.
-pub(crate) fn map_path(path: &str, mappings: &[(String, String)]) -> Option<String> {
-    mappings.iter().find_map(|(under, prefix)| {
-        if path == under {
-            return Some(prefix.clone());
-        }
-        let rest = path.strip_prefix(under.as_str())?.strip_prefix("::")?;
-        Some(format!("{prefix}::{rest}"))
-    })
+/// `path` of a source crate as paths of the searched crate: one per mapping
+/// it lies under (`tracing` is `bevy::log::tracing` and `bevy::utils::tracing`).
+pub(crate) fn map_paths(path: &str, mappings: &[(String, String)]) -> Vec<String> {
+    mappings
+        .iter()
+        .filter_map(|(under, prefix)| {
+            if path == under {
+                return Some(prefix.clone());
+            }
+            let rest = path.strip_prefix(under.as_str())?.strip_prefix("::")?;
+            Some(format!("{prefix}::{rest}"))
+        })
+        .collect()
 }
 
 pub(crate) fn external_source(ext: &rustdoc_types::ExternalCrate) -> (String, Option<String>) {
@@ -602,7 +605,7 @@ mod tests {
         };
         let first = source_crates(
             vec![source("bevy", "bevy_internal", "bevy_internal")],
-            |p| Some(p.to_string()),
+            |p| vec![p.to_string()],
         );
         assert_eq!(first[0].mappings, [("bevy_internal".into(), "bevy".into())]);
 
@@ -616,15 +619,19 @@ mod tests {
                 ),
                 source("elsewhere", "x", "x"),
             ],
-            |p| map_path(p, &first[0].mappings),
+            |p| map_paths(p, &first[0].mappings),
         );
         // One search of bevy_ecs covers both of its re-exports.
         assert_eq!(second.len(), 1);
         assert_eq!(
-            map_path("bevy_ecs::system::Query", &second[0].mappings).as_deref(),
-            Some("bevy::ecs::system::Query")
+            map_paths("bevy_ecs::prelude::Query", &second[0].mappings),
+            ["bevy::ecs::prelude::Query", "bevy::ecs::prelude::Query"]
         );
-        assert_eq!(map_path("bevy_ecsx::Query", &second[0].mappings), None);
+        assert_eq!(
+            map_paths("bevy_ecs::system::Query", &second[0].mappings),
+            ["bevy::ecs::system::Query"]
+        );
+        assert!(map_paths("bevy_ecsx::Query", &second[0].mappings).is_empty());
     }
 
     #[test]

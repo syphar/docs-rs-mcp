@@ -107,13 +107,9 @@ pub(crate) struct ReexportSource {
     pub(crate) source_version: String,
 }
 
-/// How many crates deep re-exports are followed (bevy -> bevy_internal ->
-/// bevy_ecs is two).
-pub(crate) const MAX_HOPS: usize = 3;
-
 /// Runs `query` against the docs of `args`. When `path` leads into another
 /// crate (`pub use bytes::Bytes;`, `pub use clap_builder::*;`), runs it again
-/// on that crate's docs with the path translated, for up to three hops.
+/// on that crate's docs with the path translated, as often as it leads on.
 pub(crate) async fn query_following_reexports<T>(
     context: &Context,
     args: &DocsArgs,
@@ -124,7 +120,10 @@ pub(crate) async fn query_following_reexports<T>(
     let mut docs = args.load(context).await?;
     let mut path = path.to_string();
     let mut source = None;
-    for hop in 0.. {
+    // Crates already asked; dependencies have no cycles, but malformed docs
+    // could point back.
+    let mut visited = vec![(args.krate.to_string(), Some(args.version.to_string()))];
+    loop {
         let segments: Vec<&str> = path.split("::").collect();
         let err = match query(&docs, &segments) {
             Ok(found) => return Ok((docs, found, source)),
@@ -133,7 +132,6 @@ pub(crate) async fn query_following_reexports<T>(
             Err(Error::ItemNotFound(_)) if source.is_some() => {
                 return Err(Error::ItemNotFound(asked.to_string()));
             }
-            Err(err) if hop == MAX_HOPS => return Err(err),
             Err(err) => err,
         };
         // How many segments of `path` the other crate's `source_path` replaces.
@@ -164,6 +162,11 @@ pub(crate) async fn query_following_reexports<T>(
             ),
             _ => return Err(err),
         };
+        let next_crate = (source_crate.clone(), source_version.clone());
+        if visited.contains(&next_crate) {
+            return Err(err);
+        }
+        visited.push(next_crate);
         // Missing or unsupported docs: the pointer in `err` says more.
         let Some((next, version)) = args
             .load_other(context, source_crate, source_version.as_deref())
@@ -182,7 +185,6 @@ pub(crate) async fn query_following_reexports<T>(
         docs = next;
         path = next_path;
     }
-    unreachable!("the loop returns by MAX_HOPS")
 }
 
 #[cfg(test)]
