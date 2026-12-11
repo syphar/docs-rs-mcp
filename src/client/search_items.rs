@@ -319,9 +319,7 @@ mod tests {
 
         assert_eq!(matches[0].name, "route");
         assert!(
-            matches
-                .iter()
-                .any(|m| m.path == "axum::Router::route"),
+            matches.iter().any(|m| m.path == "axum::Router::route"),
             "Router::route has a usable path"
         );
         for m in &matches {

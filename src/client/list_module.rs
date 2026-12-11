@@ -1,9 +1,9 @@
 use crate::{
     client::{
         get_docs::LoadedDocs,
-        get_item::resolve_items,
+        get_item::{not_found, resolve_items},
         items::{best_path, resolve_through_uses, summary_of},
-        search_items::{Reexport, UnexpandedExternalGlob, external_source, reexport_info},
+        search_items::{Reexport, UnexpandedExternalGlob, reexport_info},
     },
     errors::Error,
     types::rustdoc_types::ItemKind,
@@ -76,7 +76,7 @@ fn resolve_module<'a>(
     Err(if !resolve_items(docs, path).is_empty() {
         Error::wrong_kind(path, "module")
     } else {
-        external_module(docs, path).unwrap_or_else(|| Error::ItemNotFound(path.join("::")))
+        not_found(docs, path)
     })
 }
 
@@ -87,34 +87,6 @@ fn module_at<'a>(docs: &'a LoadedDocs, path: &[&str]) -> Option<(Id, &'a Module)
             ItemEnum::Module(m) => Some((id, m)),
             _ => None,
         })
-}
-
-/// `pub use other_crate::module;` puts a module from another crate at `path`.
-/// Its contents are in that crate's docs, so point the caller there.
-fn external_module(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
-    let (name, parent) = path.split_last()?;
-    let (_, parent) = module_at(docs, parent)?;
-    parent.items.iter().find_map(|id| {
-        let ItemEnum::Use(u) = &docs.index.get(id)?.inner else {
-            return None;
-        };
-        let target = u.id?;
-        if u.is_glob || u.name != *name || docs.index.contains_key(&target) {
-            return None;
-        }
-        let summary = docs.paths.get(&target)?;
-        if summary.kind != rustdoc_types::ItemKind::Module {
-            return None;
-        }
-        let (source_crate, source_version) =
-            external_source(docs.external_crates.get(&summary.crate_id)?);
-        Some(Error::ExternalModule {
-            path: path.join("::"),
-            source_path: summary.path.join("::"),
-            source_crate,
-            source_version,
-        })
-    })
 }
 
 fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) -> Option<Entry> {
@@ -268,7 +240,7 @@ mod tests {
         let docs = docs_fixture("axum_0.8.9.json.zst").await?;
 
         let err = list_module(&docs, Some(&["axum", "http"])).err().unwrap();
-        let Error::ExternalModule { source_crate, .. } = &err else {
+        let Error::ExternalReexport { source_crate, .. } = &err else {
             panic!("unexpected error {err:?}");
         };
         assert_eq!(source_crate, "http");

@@ -35,12 +35,13 @@ pub(crate) enum Error {
     },
 
     #[error(
-        "{path} re-exports module {source_path} from crate {source_crate}{}; \
-         list it there",
+        "{path} re-exports {kind} {source_path} from crate {source_crate}{}; \
+         look it up there",
         source_version.as_ref().map(|v| format!(" {v}")).unwrap_or_default()
     )]
-    ExternalModule {
+    ExternalReexport {
         path: String,
+        kind: String,
         source_path: String,
         source_crate: String,
         source_version: Option<String>,

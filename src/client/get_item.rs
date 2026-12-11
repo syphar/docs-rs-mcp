@@ -3,6 +3,7 @@ use crate::{
         get_docs::LoadedDocs,
         items::{best_path, type_impls},
         render,
+        search_items::external_source,
     },
     errors::Error,
     types::rustdoc_types::ItemKind,
@@ -117,14 +118,58 @@ pub(crate) fn get_item(
 
 /// The item at `path`: any path it can be imported by (`axum::Router`),
 /// rustdoc's canonical path (`axum::routing::Router`), or `Parent::member`
-/// for methods, associated items and variants. `ItemNotFound` for paths that
-/// don't resolve, or that resolve into another crate (whose items aren't in
-/// this rustdoc JSON).
+/// for methods, associated items and variants. `ExternalReexport` for paths
+/// that lead into another crate (whose items aren't in this rustdoc JSON),
+/// `ItemNotFound` for the rest.
 pub(crate) fn find_item<'a>(
     docs: &'a LoadedDocs,
     path: &[&str],
 ) -> Result<(Id, &'a rustdoc_types::Item), Error> {
-    resolve_item(docs, path).ok_or_else(|| Error::ItemNotFound(path.join("::")))
+    resolve_item(docs, path).ok_or_else(|| not_found(docs, path))
+}
+
+/// The error for a `path` that doesn't resolve: a pointer to the other
+/// crate when the path, or a parent of it (`axum::body::Bytes::len`), is a
+/// `pub use other_crate::Item;`.
+pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
+    (1..=path.len())
+        .rev()
+        .find_map(|len| external_reexport(docs, &path[..len]))
+        .unwrap_or_else(|| Error::ItemNotFound(path.join("::")))
+}
+
+fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
+    let (name, parent) = path.split_last()?;
+    let module = resolve_items(docs, parent)
+        .into_iter()
+        .find_map(|(_, item)| match &item.inner {
+            ItemEnum::Module(m) => Some(m),
+            _ => None,
+        })?;
+    module.items.iter().find_map(|id| {
+        let ItemEnum::Use(u) = &docs.index.get(id)?.inner else {
+            return None;
+        };
+        let target = u.id?;
+        if u.is_glob || u.name != *name || docs.index.contains_key(&target) {
+            return None;
+        }
+        let summary = docs.paths.get(&target)?;
+        let (source_crate, source_version) =
+            external_source(docs.external_crates.get(&summary.crate_id)?);
+        let kind = clap::ValueEnum::to_possible_value(&ItemKind::from(summary.kind))
+            .map(|v| v.get_name().to_string())
+            .unwrap_or_default();
+        Some(Error::ExternalReexport {
+            path: path.join("::"),
+            kind,
+            // As written in the `pub use`, which is importable; the canonical
+            // path can go through private modules (`bytes::bytes::Bytes`).
+            source_path: u.source.clone(),
+            source_crate,
+            source_version,
+        })
+    })
 }
 
 pub(crate) fn resolve_item<'a>(
@@ -275,6 +320,31 @@ mod tests {
     use crate::test_utils::docs_fixture;
     use anyhow::Result;
     use test_case::test_case;
+
+    #[tokio::test]
+    async fn reexports_from_other_crates_name_the_source() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+
+        for path in [
+            &["axum", "body", "Bytes"][..],
+            &["axum", "body", "Bytes", "len"],
+        ] {
+            let err = find_item(&docs, path).unwrap_err();
+            let Error::ExternalReexport {
+                path,
+                source_path,
+                source_crate,
+                ..
+            } = &err
+            else {
+                panic!("expected ExternalReexport, got {err:?}");
+            };
+            assert_eq!(path, "axum::body::Bytes");
+            assert_eq!(source_path, "bytes::Bytes");
+            assert_eq!(source_crate, "bytes");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_canonical_path() -> Result<()> {
