@@ -196,22 +196,21 @@ async fn fetch_rustdoc_json(
     let file_name = target.unwrap_or("default_target");
     let target_path = target_dir.join(format!("{file_name}.json.zst"));
     let etag_path = target_dir.join(format!("{file_name}.json.zst.etag"));
-    // docs.rs had no JSON for this target when last asked: every load would
-    // otherwise repeat the requests (crates built only for their own default
-    // target, builds that failed).
-    let missing_path = target_dir.join(format!("{file_name}.json.zst.missing"));
+    let missing = MissingMarker {
+        path: target_dir.join(format!("{file_name}.json.zst.missing")),
+        release_dir: &target_dir,
+        is_default_target: target.is_none(),
+    };
 
     // docs.rs rebuilds docs of existing releases, so a cached file is
     // revalidated with its stored ETag once the ETag file's mtime (the last
     // successful check) is older than `REVALIDATE_AFTER`.
     let cached = fs::try_exists(&target_path).await?;
     let etag = if cached {
-        let checked_ago = fs::metadata(&etag_path)
+        if age(&etag_path)
             .await
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok());
-        if checked_ago.is_some_and(|ago| ago < REVALIDATE_AFTER) {
+            .is_some_and(|ago| ago < REVALIDATE_AFTER)
+        {
             debug!(target_path = %target_path.display(), "found recently checked rustdoc json");
             return Ok(target_path);
         }
@@ -227,21 +226,9 @@ async fn fetch_rustdoc_json(
             .context("can't build download url")
     };
 
-    if !cached {
-        let checked_ago = fs::metadata(&missing_path)
-            .await
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok());
-        // A target missing from a release that has docs only appears with a
-        // rebuild, and the rebuild's new default-target JSON removes the
-        // marker. Without any docs, the build may still be queued: ask again.
-        let has_docs =
-            target.is_some() && fs::try_exists(target_dir.join("default_target.json.zst")).await?;
-        if checked_ago.is_some_and(|ago| has_docs || ago < MISSING_TTL) {
-            debug!(path = %missing_path.display(), "docs.rs had no rustdoc json");
-            return Err(Error::VersionNotFound(url(None)?));
-        }
+    if !cached && missing.still_valid().await? {
+        debug!(path = %missing.path.display(), "docs.rs had no rustdoc json");
+        return Err(Error::VersionNotFound(url(None)?));
     }
 
     fs::create_dir_all(&target_dir).await?;
@@ -249,11 +236,12 @@ async fn fetch_rustdoc_json(
     // `rustdoc_types` was made for, and fall back to the newest it has.
     let pinned = url(Some(rustdoc_types::FORMAT_VERSION))?;
     debug!(url=%pinned, target_path=%target_path.display(), ?etag, "downloading rustdoc json");
-    let result = match download(pinned, &target_path, &context.tmp_dir(), etag.as_deref()).await {
+    let tmp_dir = context.tmp_dir();
+    let result = match download(pinned, &target_path, &tmp_dir, etag.as_deref()).await {
         Err(Error::VersionNotFound(_)) => {
             let url = url(None)?;
             debug!(%url, "pinned format not found, downloading newest format");
-            download(url, &target_path, &context.tmp_dir(), etag.as_deref()).await
+            download(url, &target_path, &tmp_dir, etag.as_deref()).await
         }
         result => result,
     };
@@ -269,8 +257,7 @@ async fn fetch_rustdoc_json(
         // The file is already in place; a crash before the ETag is written
         // only costs one extra download next time.
         Ok(Download::Downloaded { etag }) => {
-            // New or rebuilt docs: targets missing before may exist now.
-            remove_missing_markers(&target_dir).await;
+            MissingMarker::clear_release(&target_dir).await;
             // Parsed from the old JSON; the next load writes a new one.
             let json = target_path.clone();
             spawn_blocking(move || docs_cache::remove(&json))
@@ -287,7 +274,7 @@ async fn fetch_rustdoc_json(
         Err(err) if cached => warn!(?err, "can't revalidate cached rustdoc json, using it"),
         // Only a real 404 is remembered; network errors are retried.
         Err(err @ Error::VersionNotFound(_)) => {
-            fs::write(&missing_path, b"").await?;
+            fs::write(&missing.path, b"").await?;
             return Err(err);
         }
         Err(err) => return Err(err),
@@ -296,17 +283,48 @@ async fn fetch_rustdoc_json(
     Ok(target_path)
 }
 
-async fn remove_missing_markers(dir: &Path) {
-    let Ok(mut entries) = fs::read_dir(dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .ends_with(".json.zst.missing")
-        {
-            let _ = fs::remove_file(entry.path()).await;
+/// How long ago `path` was last written; `None` when it doesn't exist.
+async fn age(path: &Path) -> Option<Duration> {
+    let modified = fs::metadata(path).await.ok()?.modified().ok()?;
+    modified.elapsed().ok()
+}
+
+/// docs.rs had no JSON for a target when last asked. Without it every load
+/// would repeat the requests (crates built only for their own default
+/// target, builds that failed).
+struct MissingMarker<'a> {
+    path: PathBuf,
+    release_dir: &'a Path,
+    is_default_target: bool,
+}
+
+impl MissingMarker<'_> {
+    /// A target missing from a release that has docs only appears with a
+    /// rebuild, and the rebuild's new default-target JSON clears the marker.
+    /// Without any docs, the build may still be queued: ask again after
+    /// `MISSING_TTL`.
+    async fn still_valid(&self) -> std::io::Result<bool> {
+        let Some(ago) = age(&self.path).await else {
+            return Ok(false);
+        };
+        let has_docs = !self.is_default_target
+            && fs::try_exists(self.release_dir.join("default_target.json.zst")).await?;
+        Ok(has_docs || ago < MISSING_TTL)
+    }
+
+    /// New or rebuilt docs: targets missing before may exist now.
+    async fn clear_release(release_dir: &Path) {
+        let Ok(mut entries) = fs::read_dir(release_dir).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".json.zst.missing")
+            {
+                let _ = fs::remove_file(entry.path()).await;
+            }
         }
     }
 }
