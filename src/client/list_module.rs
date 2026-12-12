@@ -2,7 +2,7 @@ use crate::{
     client::{
         get_docs::LoadedDocs,
         get_item::{not_found, resolve_items},
-        items::{best_path, resolve_through_uses, summary_of},
+        items::{best_path, external_use, resolve_through_uses, summary_of},
         search_items::{Reexport, UnexpandedExternalGlob, reexport_info},
     },
     errors::Error,
@@ -112,15 +112,13 @@ fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) ->
                     })
                 }
                 None => {
-                    // External non-glob re-export.
-                    let summary = docs.paths.get(&target_id)?;
-                    let ext = docs.external_crates.get(&summary.crate_id);
+                    let ext = external_use(docs, child)?;
                     Some(Entry {
                         name: u.name.clone(),
-                        kind: summary.kind.into(),
+                        kind: ext.summary.kind.into(),
                         summary: None, // no Item available for cross-crate
                         deprecated: false,
-                        reexport: Some(Reexport::from_external(ext, Some(&u.source))),
+                        reexport: Some(Reexport::from_external(ext.krate, Some(ext.source_path()))),
                     })
                 }
             }

@@ -1,5 +1,8 @@
 use crate::{
-    client::get_docs::{LoadedDocs, get_docs},
+    client::{
+        get_docs::{LoadedDocs, get_docs},
+        items::rebase,
+    },
     context::Context,
     errors::Error,
     types::{
@@ -144,7 +147,7 @@ pub(crate) async fn query_following_reexports<T>(
             }
             Err(err) => err,
         };
-        // How many segments of `path` the other crate's `source_path` replaces.
+        // The start of `path` that is the other crate's `source_path`.
         let (replaced, source_path, source_crate, source_version) = match &err {
             Error::ExternalReexport {
                 path,
@@ -152,12 +155,7 @@ pub(crate) async fn query_following_reexports<T>(
                 source_crate,
                 source_version,
                 ..
-            } => (
-                path.split("::").count(),
-                source_path,
-                source_crate,
-                source_version,
-            ),
+            } => (path.as_str(), source_path, source_crate, source_version),
             // The glob's module path, without the name looked up in it.
             Error::ExternalGlob {
                 path,
@@ -165,7 +163,7 @@ pub(crate) async fn query_following_reexports<T>(
                 source_crate,
                 source_version,
             } => (
-                path.split("::").count() - 1,
+                path.rsplit_once("::").map_or("", |(module, _)| module),
                 source_path,
                 source_crate,
                 source_version,
@@ -184,10 +182,9 @@ pub(crate) async fn query_following_reexports<T>(
         else {
             return Err(err);
         };
-        let next_path = std::iter::once(source_path.trim_start_matches("::"))
-            .chain(segments[replaced..].iter().copied())
-            .collect::<Vec<_>>()
-            .join("::");
+        let Some(next_path) = rebase(&path, replaced, source_path) else {
+            return Err(err);
+        };
         source = Some(ReexportSource {
             source_crate: source_crate.clone(),
             source_version: version.to_string(),

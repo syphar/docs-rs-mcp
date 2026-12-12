@@ -1,9 +1,8 @@
 use crate::{
     client::{
         get_docs::LoadedDocs,
-        items::{best_path, type_impls},
+        items::{best_path, external_use, type_impls},
         render,
-        search_items::external_source,
     },
     errors::Error,
     types::rustdoc_types::ItemKind,
@@ -218,28 +217,22 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
         })?;
     let external_uses = || {
         module.items.iter().filter_map(|id| {
-            let ItemEnum::Use(u) = &docs.index.get(id)?.inner else {
-                return None;
-            };
-            let target = u.id.filter(|target| !docs.index.contains_key(target))?;
-            let summary = docs.paths.get(&target)?;
-            let source = external_source(docs.external_crates.get(&summary.crate_id)?);
-            Some((u, summary, source))
+            let ext = external_use(docs, docs.index.get(id)?)?;
+            let source = ext.source()?;
+            Some((ext, source))
         })
     };
-    let named = external_uses().find_map(|(u, summary, (source_crate, source_version))| {
-        if u.is_glob || u.name != *name {
+    let named = external_uses().find_map(|(ext, (source_crate, source_version))| {
+        if ext.import.is_glob || ext.import.name != *name {
             return None;
         }
-        let kind = clap::ValueEnum::to_possible_value(&ItemKind::from(summary.kind))
+        let kind = clap::ValueEnum::to_possible_value(&ItemKind::from(ext.summary.kind))
             .map(|v| v.get_name().to_string())
             .unwrap_or_default();
         Some(Error::ExternalReexport {
             path: path.join("::"),
             kind,
-            // As written in the `pub use`, which is importable; the canonical
-            // path can go through private modules (`bytes::bytes::Bytes`).
-            source_path: u.source.clone(),
+            source_path: ext.source_path().to_string(),
             source_crate,
             source_version,
         })
@@ -247,16 +240,14 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
     // `clap::Parser` comes from `pub use clap_builder::*`: which names that
     // brings in is only known from the other crate's docs.
     named.or_else(|| {
-        external_uses()
-            .find(|(u, ..)| u.is_glob)
-            .map(
-                |(u, _, (source_crate, source_version))| Error::ExternalGlob {
-                    path: path.join("::"),
-                    source_path: u.source.clone(),
-                    source_crate,
-                    source_version,
-                },
-            )
+        external_uses().find(|(ext, _)| ext.import.is_glob).map(
+            |(ext, (source_crate, source_version))| Error::ExternalGlob {
+                path: path.join("::"),
+                source_path: ext.source_path().to_string(),
+                source_crate,
+                source_version,
+            },
+        )
     })
 }
 
@@ -267,15 +258,11 @@ pub(crate) fn external_target(docs: &LoadedDocs, path: &[&str]) -> Option<Id> {
     resolve_items(docs, parent)
         .into_iter()
         .find_map(|(_, item)| match &item.inner {
-            ItemEnum::Module(m) => m
-                .items
-                .iter()
-                .find_map(|id| match &docs.index.get(id)?.inner {
-                    ItemEnum::Use(u) if !u.is_glob && u.name == *name => {
-                        u.id.filter(|target| !docs.index.contains_key(target))
-                    }
-                    _ => None,
-                }),
+            ItemEnum::Module(m) => m.items.iter().find_map(|id| {
+                external_use(docs, docs.index.get(id)?)
+                    .filter(|ext| !ext.import.is_glob && ext.import.name == *name)
+                    .map(|ext| ext.target)
+            }),
             _ => None,
         })
 }

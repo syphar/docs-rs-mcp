@@ -1,7 +1,7 @@
 //! Helpers shared by the rustdoc JSON queries.
 
 use crate::client::get_docs::LoadedDocs;
-use rustdoc_types::{Id, Impl, ItemEnum, Type};
+use rustdoc_types::{ExternalCrate, Id, Impl, ItemEnum, ItemSummary, Type, Use};
 
 /// The names most like `query`, best first: up to five, for "did you mean".
 /// Jaro-Winkler suits short identifiers with typos (`Mutx`: `Mutex`).
@@ -19,6 +19,75 @@ pub(crate) fn closest<'a>(query: &str, names: impl IntoIterator<Item = &'a str>)
         .take(5)
         .map(|(_, name)| name.to_string())
         .collect()
+}
+
+/// A `pub use` of an item, module or glob from another crate. This crate's
+/// JSON only has a path summary of what it points at.
+pub(crate) struct ExternalUse<'a> {
+    pub(crate) import: &'a Use,
+    /// The id this crate's JSON gives the re-exported item.
+    pub(crate) target: Id,
+    pub(crate) summary: &'a ItemSummary,
+    pub(crate) krate: Option<&'a ExternalCrate>,
+}
+
+impl ExternalUse<'_> {
+    /// As written in the `pub use`, which is importable; the canonical path
+    /// can go through private modules (`bytes::bytes::Bytes`).
+    pub(crate) fn source_path(&self) -> &str {
+        self.import.source.trim_start_matches("::")
+    }
+
+    /// Package name and version of the other crate, see [`external_source`].
+    pub(crate) fn source(&self) -> Option<(String, Option<String>)> {
+        self.krate.map(external_source)
+    }
+}
+
+/// `Some` when `item` re-exports from another crate.
+pub(crate) fn external_use<'a>(
+    docs: &'a rustdoc_types::Crate,
+    item: &'a rustdoc_types::Item,
+) -> Option<ExternalUse<'a>> {
+    let ItemEnum::Use(import) = &item.inner else {
+        return None;
+    };
+    let target = import.id.filter(|id| !docs.index.contains_key(id))?;
+    let summary = docs.paths.get(&target)?;
+    Some(ExternalUse {
+        import,
+        target,
+        summary,
+        krate: docs.external_crates.get(&summary.crate_id),
+    })
+}
+
+/// Package name and version of an external crate, for docs.rs lookups. Both
+/// come from its `html_root_url` (`https://docs.rs/<package>/<version>/...`).
+/// Without one, the name falls back to the crate's Rust identifier, which is
+/// wrong for packages with dashes (`rmcp_macros` vs `rmcp-macros`).
+pub(crate) fn external_source(ext: &ExternalCrate) -> (String, Option<String>) {
+    let parsed = ext.html_root_url.as_deref().and_then(|url| {
+        let mut parts = url.strip_prefix("https://docs.rs/")?.split('/');
+        let name = parts.next().filter(|name| !name.is_empty())?;
+        let version = parts.next().filter(|version| !version.is_empty())?;
+        Some((name.to_string(), version.to_string()))
+    });
+    match parsed {
+        Some((name, version)) => (name, Some(version)),
+        None => (ext.name.clone(), None),
+    }
+}
+
+/// `path` with its start `from` replaced by `to`: a re-export makes
+/// `futures_util::future::join_all` visible as `futures::future::join_all`.
+/// `None` when `path` isn't `from` or below it.
+pub(crate) fn rebase(path: &str, from: &str, to: &str) -> Option<String> {
+    if path == from {
+        return Some(to.to_string());
+    }
+    let rest = path.strip_prefix(from)?.strip_prefix("::")?;
+    Some(format!("{to}::{rest}"))
 }
 
 /// Follow `pub use` chains to the item they point at. `None` when the chain

@@ -1,7 +1,7 @@
 use crate::{
     client::{
         get_docs::LoadedDocs,
-        items::{Relevance, path_of},
+        items::{Relevance, external_source, external_use, path_of, rebase},
     },
     types::rustdoc_types::ItemKind,
 };
@@ -196,25 +196,17 @@ fn external_reexports(docs: &LoadedDocs) -> impl Iterator<Item = Match> {
     docs.index
         .values()
         .filter_map(|item| {
-            let ItemEnum::Use(u) = &item.inner else {
-                return None;
-            };
-            let target_id = u.id?;
-            if u.is_glob || docs.index.contains_key(&target_id) {
-                return None;
-            }
-            let summary = docs.paths.get(&target_id)?;
-            let ext = docs.external_crates.get(&summary.crate_id);
+            let ext = external_use(docs, item).filter(|ext| !ext.import.is_glob)?;
             let prefixes = docs.importable.prefixes_of_parent(&item.id);
             Some(prefixes.iter().map(move |prefix| Match {
-                id: target_id,
-                name: u.name.clone(),
-                path: format!("{prefix}::{}", u.name),
-                kind: summary.kind.into(),
+                id: ext.target,
+                name: ext.import.name.clone(),
+                path: format!("{prefix}::{}", ext.import.name),
+                kind: ext.summary.kind.into(),
                 // Cross-crate items only have a path summary, no attrs.
                 aliases: Vec::new(),
                 deprecated: item.deprecation.is_some(),
-                reexport: Some(Reexport::from_external(ext, Some(&u.source))),
+                reexport: Some(Reexport::from_external(ext.krate, Some(ext.source_path()))),
             }))
         })
         .flatten()
@@ -237,27 +229,21 @@ pub(crate) fn external_sources(docs: &LoadedDocs) -> Vec<ExternalSource> {
         .index
         .values()
         .filter_map(|item| {
-            let ItemEnum::Use(u) = &item.inner else {
-                return None;
-            };
-            let target = u.id.filter(|id| !docs.index.contains_key(id))?;
-            let summary = docs.paths.get(&target)?;
-            if !u.is_glob && summary.kind != rustdoc_types::ItemKind::Module {
-                return None;
-            }
-            let (source_crate, source_version) =
-                external_source(docs.external_crates.get(&summary.crate_id)?);
+            let ext = external_use(docs, item).filter(|ext| {
+                ext.import.is_glob || ext.summary.kind == rustdoc_types::ItemKind::Module
+            })?;
+            let (source_crate, source_version) = ext.source()?;
             Some(
                 docs.importable
                     .prefixes_of_parent(&item.id)
                     .iter()
                     .map(move |prefix| ExternalSource {
-                        prefix: if u.is_glob {
+                        prefix: if ext.import.is_glob {
                             prefix.clone()
                         } else {
-                            format!("{prefix}::{}", u.name)
+                            format!("{prefix}::{}", ext.import.name)
                         },
-                        source_path: u.source.trim_start_matches("::").to_string(),
+                        source_path: ext.source_path().to_string(),
                         source_crate: source_crate.clone(),
                         source_version: source_version.clone(),
                     }),
@@ -297,16 +283,9 @@ impl UnexpandedExternalGlob {
         item: &rustdoc_types::Item,
         prefix: &str,
     ) -> Option<Self> {
-        let ItemEnum::Use(u) = &item.inner else {
-            return None;
-        };
-        let target_id = u.id?;
-        if !u.is_glob || docs.index.contains_key(&target_id) {
-            return None;
-        }
-        let summary = docs.paths.get(&target_id)?;
-        let (source_crate, source_version) =
-            external_source(docs.external_crates.get(&summary.crate_id)?);
+        let (source_crate, source_version) = external_use(docs, item)
+            .filter(|ext| ext.import.is_glob)?
+            .source()?;
         Some(Self {
             prefix: prefix.to_string(),
             source_crate,
@@ -325,10 +304,6 @@ pub(crate) fn reexport_info(
         .then(|| Reexport::from_external(docs.external_crates.get(&target.crate_id), None))
 }
 
-/// Package name and version of an external crate, for docs.rs lookups. Both
-/// come from its `html_root_url` (`https://docs.rs/<package>/<version>/...`).
-/// Without one, the name falls back to the crate's Rust identifier, which is
-/// wrong for packages with dashes (`rmcp_macros` vs `rmcp-macros`).
 /// One crate to search for re-exported items, and where its paths appear in
 /// the crate the search started from.
 #[derive(Debug, PartialEq)]
@@ -372,27 +347,8 @@ pub(crate) fn source_crates(
 pub(crate) fn map_paths(path: &str, mappings: &[(String, String)]) -> Vec<String> {
     mappings
         .iter()
-        .filter_map(|(under, prefix)| {
-            if path == under {
-                return Some(prefix.clone());
-            }
-            let rest = path.strip_prefix(under.as_str())?.strip_prefix("::")?;
-            Some(format!("{prefix}::{rest}"))
-        })
+        .filter_map(|(under, prefix)| rebase(path, under, prefix))
         .collect()
-}
-
-pub(crate) fn external_source(ext: &rustdoc_types::ExternalCrate) -> (String, Option<String>) {
-    let parsed = ext.html_root_url.as_deref().and_then(|url| {
-        let mut parts = url.strip_prefix("https://docs.rs/")?.split('/');
-        let name = parts.next().filter(|name| !name.is_empty())?;
-        let version = parts.next().filter(|version| !version.is_empty())?;
-        Some((name.to_string(), version.to_string()))
-    });
-    match parsed {
-        Some((name, version)) => (name, Some(version)),
-        None => (ext.name.clone(), None),
-    }
 }
 
 #[cfg(test)]
