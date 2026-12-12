@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "docs-rs-mcp"
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "cargo-manifest",
