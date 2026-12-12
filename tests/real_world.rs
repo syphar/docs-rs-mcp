@@ -90,6 +90,36 @@ async fn run(args: &[&str]) -> String {
     &[r#""cfg":"feature = \"process\"""#, "nix::Result<ForkResult>"], &["<cfg"]; "feature requirement")]
 #[test_case(&["list-methods", "itertools", "0.14.0", "itertools::Itertools"],
     &["error: itertools::Itertools is a trait, not a type"], &[]; "list methods of a trait")]
+// big listings, attributes, typos
+#[test_case(&["list-module", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::types"],
+    &[r#""total_entries":1589"#], &[]; "module listing is limited")]
+#[test_case(&["list-methods", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::Client", "--limit", "5"],
+    &[r#""total_methods":927"#], &[]; "method listing is limited")]
+#[test_case(&["get-item", "serde", "1.0.228", "serde::de::DeserializeOwned", "--verbosity", "signature"],
+    &["pub trait DeserializeOwned: for<'de> Deserialize<'de> {}"], &["#[attr = "]; "empty trait, no internal attributes")]
+#[test_case(&["get-item", "tokio", "1.54.1", "tokio", "--verbosity", "signature"],
+    &["pub mod tokio;"], &["LintCheck", "doc(test("]; "no rustdoc settings in attributes")]
+#[test_case(&["search-items", "tokio", "1.54.1", "--query", "Mutx"],
+    &[r#""did_you_mean":["Mutex""#], &[]; "typo gets suggestions")]
+#[test_case(&["find-examples", "clap", "4.5.53", "--name", "quick_derive"],
+    &["error: example `quick_derive` not found; closest: 01_quick_derive"], &[]; "example typo gets suggestions")]
+// signatures and metadata
+#[test_case(&["get-item", "md-5", "0.10.6", "md5::Md5", "--verbosity", "signature"],
+    &["pub type Md5 = digest::core_api::CoreWrapper<Md5Core>;"], &[]; "lib name differs from crate name")]
+#[test_case(&["get-item", "arrayvec", "0.7.6", "arrayvec::ArrayVec", "--verbosity", "signature"],
+    &["pub struct ArrayVec<T, const CAP: usize>"], &[]; "const generics")]
+#[test_case(&["get-item", "axum", "0.8.9", "axum::extract::FromRequestParts::from_request_parts", "--verbosity", "signature"],
+    &["-> impl Future<Output = Result<Self, Self::Rejection>> + Send"], &[]; "async fn in trait")]
+#[test_case(&["get-item", "chrono", "0.4.42", "chrono::NaiveDateTime::from_timestamp", "--verbosity", "signature"],
+    &["use `DateTime::from_timestamp` instead"], &[]; "deprecation note")]
+#[test_case(&["get-item", "tokio", "1.54.1", "tokio::net::UnixStream", "--target", "x86_64-pc-windows-msvc", "--verbosity", "signature"],
+    &[r#""target_fallback":true"#, r#""cfg":"all(unix, feature = \"net\")""#], &[]; "other target falls back with cfg")]
+#[test_case(&["get-item", "libc", "0.2.177", "libc::malloc", "--verbosity", "signature"],
+    &[r#"unsafe extern \"C\" fn malloc(size: size_t) -> *mut c_void"#], &[]; "extern fn")]
+#[test_case(&["list-implementors", "bytes", "1.11.1", "bytes::Buf"],
+    &["impl Buf for &[u8]"], &[]; "implementors on references")]
+#[test_case(&["resolve-version", "bevy", "0.17.0-rc.1"],
+    &[r#""version":"0.17.0-rc.1""#], &[]; "prerelease version")]
 // versions
 #[test_case(&["get-item", "tokio", "0.1.22", "tokio::spawn"],
     &["error: docs.rs has tokio 0.1.22, but no rustdoc JSON for it"], &[]; "release without rustdoc json")]
