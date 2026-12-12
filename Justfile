@@ -14,11 +14,20 @@ lint:
 test:
     cargo nextest run --all-features --no-fail-fast
 
-# Time warm CLI calls (cached docs) on small and very large crates.
+# Time warm CLI calls (cached docs) on small and very large crates. The cache
+# starts empty on every run and hyperfine's warmup fills it.
 bin := "target/release/docs-rs-mcp"
 
 bench:
+    #!/usr/bin/env bash
+    set -euo pipefail
     cargo build --release
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+
+    # A config dir too: a `cache_dir` in the user's config.toml would win.
+    # shortcut: `directories` ignores XDG on macOS; isolate there if needed.
+    export XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config"
     hyperfine -N --warmup 1 --runs 8 \
       "{{bin}} get-item tokio 1.54.1 tokio::sync::Mutex::lock --verbosity signature" \
       "{{bin}} search-items axum 0.8.9 --query Router --limit 3" \
