@@ -15,6 +15,15 @@ pub(crate) struct ListModuleArgs {
     /// (e.g. `"axum::extract"`). Omit to list the crate root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
+    /// Maximum number of entries to return. Defaults to 200.
+    #[serde(default = "default_limit")]
+    #[arg(long, default_value_t = default_limit())]
+    pub(crate) limit: usize,
+}
+
+/// Big generated crates have thousands (aws-sdk-ec2's `types`: 460 KB).
+fn default_limit() -> usize {
+    200
 }
 
 #[derive(Debug, Serialize)]
@@ -22,6 +31,8 @@ struct ListModuleResult {
     #[serde(flatten)]
     target: TargetResolution,
     entries: Vec<list_module::Entry>,
+    /// Number of entries before `limit` was applied.
+    total_entries: usize,
     /// Glob re-exports at this module level that target external crates.
     /// Follow up by calling `list_module` (or `search_items`) against
     /// `source_crate` + `source_version`.
@@ -38,6 +49,7 @@ struct ListModuleResult {
         krate = %args.docs.krate,
         version = %args.docs.version.as_ref(),
         path = args.path.as_deref(),
+        limit = args.limit,
         target = args.docs.target.as_deref(),
     ),
 )]
@@ -59,9 +71,13 @@ pub(crate) async fn handle(
         }
     };
 
+    let mut entries = listing.entries;
+    let total_entries = entries.len();
+    entries.truncate(args.limit);
     render_response(ListModuleResult {
         target: docs.target_resolution(),
-        entries: listing.entries,
+        entries,
+        total_entries,
         unexpanded_external_globs: listing.unexpanded_external_globs,
         source,
     })

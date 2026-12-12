@@ -3,7 +3,8 @@ for “what methods or operations does this type have?”; use `get_item` for fu
 one selected method.
 
 Returns target-resolution metadata and `{methods: [{name, kind, signature, via_trait?,
-summary?, deprecated}]}`, with `signature` as Rust source, for inherent methods and
+summary?, deprecated}], total_methods}`, with `signature` as Rust source and at most
+`limit` (default 200) methods, for inherent methods and
 methods present in concrete trait impls. It omits blanket impl methods, unoverridden
 default trait methods, and associated
 constants/types. Canonical and re-export paths are accepted. Returns type-not-found,
