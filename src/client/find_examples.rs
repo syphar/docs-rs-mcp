@@ -1,4 +1,8 @@
-use crate::{client::get_source::fetch_source, context::Context, errors::Error};
+use crate::{
+    client::{get_source::fetch_source, items::closest},
+    context::Context,
+    errors::Error,
+};
 use anyhow::{Context as _, Result};
 use serde::Serialize;
 
@@ -38,6 +42,11 @@ pub(crate) async fn find_examples(
         .complete_from_abstract_filesystem(&source)
         .context("discovering crate targets")?;
 
+    let all_names: Vec<String> = manifest
+        .example
+        .iter()
+        .filter_map(|product| product.name.clone())
+        .collect();
     let mut examples = Vec::new();
     for product in manifest.example {
         let (Some(example_name), Some(path)) = (product.name, product.path) else {
@@ -65,7 +74,10 @@ pub(crate) async fn find_examples(
     if let Some(name) = name
         && examples.is_empty()
     {
-        return Err(Error::ResourceNotFound(format!("example `{name}`")));
+        return Err(Error::ExampleNotFound {
+            name: name.to_string(),
+            closest: closest(name, all_names.iter().map(String::as_str)),
+        });
     }
     examples.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(examples)
@@ -166,7 +178,13 @@ mod tests {
         assert_eq!(demo[0].content.as_deref(), Some("mod util;\nfn main() {}"));
 
         let missing = find_examples(env.context(), "old", &version, Some("nope"), false).await;
-        assert!(matches!(missing, Err(Error::ResourceNotFound(_))));
+        assert!(matches!(missing, Err(Error::ExampleNotFound { .. })));
+        // A near miss names the example.
+        let typo = find_examples(env.context(), "old", &version, Some("dmeo"), false).await;
+        assert_eq!(
+            typo.unwrap_err().to_string(),
+            "example `dmeo` not found; closest: demo"
+        );
         Ok(())
     }
 }

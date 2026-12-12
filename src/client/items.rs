@@ -3,6 +3,24 @@
 use crate::client::get_docs::LoadedDocs;
 use rustdoc_types::{Id, Impl, ItemEnum, Type};
 
+/// The names most like `query`, best first: up to five, for "did you mean".
+/// Jaro-Winkler suits short identifiers with typos (`Mutx`: `Mutex`).
+pub(crate) fn closest<'a>(query: &str, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let query = query.to_lowercase();
+    let mut scored: Vec<(f64, &str)> = names
+        .into_iter()
+        .map(|name| (strsim::jaro_winkler(&query, &name.to_lowercase()), name))
+        .filter(|(score, _)| *score >= 0.85)
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    scored.dedup_by(|a, b| a.1 == b.1);
+    scored
+        .into_iter()
+        .take(5)
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
 /// Follow `pub use` chains to the item they point at. `None` when the chain
 /// leaves this crate, or is longer than 32 links (a cycle).
 pub(crate) fn resolve_through_uses<'a>(
@@ -153,7 +171,14 @@ impl Relevance {
 
 #[cfg(test)]
 mod tests {
-    use super::Relevance;
+    use super::{Relevance, closest};
+
+    #[test]
+    fn closest_names_first_and_only_close_ones() {
+        let names = ["Mutex", "MutexGuard", "RwLock", "mutex", "Mutex"];
+        assert_eq!(closest("Mutx", names), ["Mutex", "mutex", "MutexGuard"]);
+        assert!(closest("xqzw", names).is_empty());
+    }
 
     #[test]
     fn relevance_prefers_name_match_then_short_paths() {

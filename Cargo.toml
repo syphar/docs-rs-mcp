@@ -47,6 +47,7 @@ trustfall = "0.8"
 trustfall-rustdoc-adapter = "61"
 postcard = { version = "1", features = ["use-std"] }
 serde-reflection = "0.5"
+strsim = "0.11"
 mimalloc = "0.1.52"
 
 [dev-dependencies]

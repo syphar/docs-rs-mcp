@@ -37,6 +37,16 @@ pub(crate) enum Error {
     #[error("missing metadata in crate: {0}")]
     MissingMetadata(String),
 
+    #[error(
+        "example `{name}` not found; {}",
+        if closest.is_empty() {
+            "find_examples without a name lists them".to_string()
+        } else {
+            format!("closest: {}", closest.join(", "))
+        }
+    )]
+    ExampleNotFound { name: String, closest: Vec<String> },
+
     #[error("{0} not found")]
     ResourceNotFound(String),
 

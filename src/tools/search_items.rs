@@ -1,6 +1,6 @@
 use crate::{
     client::get_docs::LoadedDocs,
-    client::{get_docs::TargetResolution, search_items},
+    client::{get_docs::TargetResolution, items::closest, search_items},
     context::Context,
     tools::{DocsArgs, render_response},
     types::rustdoc_types::ItemKind,
@@ -55,6 +55,9 @@ struct SearchItemsResult {
     /// Number of matches before `limit` was applied, so callers can tell
     /// whether `items` is complete.
     total_matches: usize,
+    /// With no matches: the crate's item names closest to `query`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    did_you_mean: Vec<String>,
     /// Crates re-exported from whose docs couldn't be loaded, so their items
     /// aren't in `items`. Call `search_items` against `source_crate` /
     /// `source_version` (resolve_version first if `source_version` is null).
@@ -173,11 +176,20 @@ pub(crate) async fn handle(
     items.dedup_by(|a, b| a.path == b.path && a.kind == b.kind);
     let total_matches = items.len();
     items.truncate(args.limit);
+    let did_you_mean = match query {
+        // The name part of `sync::Mutx`.
+        Some(query) if total_matches == 0 => closest(
+            query.rsplit("::").next().unwrap_or(query),
+            docs.index.values().filter_map(|item| item.name.as_deref()),
+        ),
+        _ => Vec::new(),
+    };
 
     render_response(SearchItemsResult {
         target: docs.target_resolution(),
         items,
         total_matches,
+        did_you_mean,
         unexpanded_external_globs,
     })
 }
