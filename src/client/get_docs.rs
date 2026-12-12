@@ -1,5 +1,8 @@
 use crate::{
-    client::{Download, dir_for_crate, docs_cache, download, paths::ImportablePaths},
+    client::{
+        Download, dir_for_crate, docs_cache, download, paths::ImportablePaths,
+        status::get_docs_status,
+    },
     context::{Context, DocsKey},
     errors::Error,
 };
@@ -315,8 +318,35 @@ async fn remove_missing_markers(dir: &Path) {
 /// a platform segment). Assumes the crate's API is the same across targets,
 /// which holds for crates that don't gate items on `#[cfg(target_os = ...)]`.
 ///
-/// Returns `VersionNotFound` when even the crate's default build doesn't
-/// exist (typically: unknown crate or version).
+/// When even the crate's default build has no rustdoc JSON, returns
+/// `NoMatchingVersion` for an unknown crate or version, `NoRustdocJson` for
+/// a release docs.rs has without JSON.
+/// Why docs.rs had no rustdoc JSON (`VersionNotFound`): no such release, or
+/// one without JSON. Asks docs.rs, so only for that error; if that fails
+/// too, the original error stays.
+async fn explain_missing(
+    context: &Context,
+    krate: &str,
+    version: &semver::Version,
+    err: Error,
+) -> Error {
+    let Error::VersionNotFound(_) = err else {
+        return err;
+    };
+    let Ok(exact) = semver::VersionReq::parse(&format!("={version}")) else {
+        return err;
+    };
+    match get_docs_status(context, krate, &exact).await {
+        Ok(status) => Error::NoRustdocJson {
+            krate: krate.to_string(),
+            version: version.clone(),
+            build_failed: !status.doc_status,
+        },
+        Err(no_version @ Error::NoMatchingVersion { .. }) => no_version,
+        Err(_) => err,
+    }
+}
+
 #[instrument(skip(context))]
 pub(crate) async fn get_docs(
     context: &Context,
@@ -334,16 +364,18 @@ pub(crate) async fn get_docs(
         .rustdoc_json_cache
         .entry(key)
         .or_try_insert_with::<_, Error>(async move {
-            let (path, resolved_target, target_fallback) =
-                match fetch_rustdoc_json(context, krate, version, target).await {
-                    Ok(p) => (p, target.map(str::to_string), false),
-                    Err(err) if matches!(err, Error::VersionNotFound(_)) && target.is_some() => (
-                        fetch_rustdoc_json(context, krate, version, None).await?,
-                        None,
-                        true,
-                    ),
-                    Err(err) => return Err(err),
-                };
+            let fetched = match fetch_rustdoc_json(context, krate, version, target).await {
+                Err(Error::VersionNotFound(_)) if target.is_some() => {
+                    fetch_rustdoc_json(context, krate, version, None)
+                        .await
+                        .map(|p| (p, None, true))
+                }
+                other => other.map(|p| (p, target.map(str::to_string), false)),
+            };
+            let (path, resolved_target, target_fallback) = match fetched {
+                Ok(fetched) => fetched,
+                Err(err) => return Err(explain_missing(context, krate, version, err).await),
+            };
 
             // Parse the file in a single pass and read `format_version` off the
             // result. `format_version` is the last field of the rustdoc JSON
@@ -833,6 +865,45 @@ mod tests {
                     .create()
             })
             .collect()
+    }
+
+    #[test_case(200, r#"{"doc_status":true,"version":"1.0.0"}"#, "no rustdoc JSON for it: releases built before"; "old release")]
+    #[test_case(200, r#"{"doc_status":false,"version":"1.0.0"}"#, "its docs build failed"; "failed build")]
+    #[test_case(404, "", "docs.rs has no version of missing matching =1.0.0"; "no such version")]
+    #[tokio::test]
+    async fn missing_rustdoc_json_is_explained(
+        status: usize,
+        body: &str,
+        expected: &str,
+    ) -> Result<()> {
+        let mut env = test_env().await?;
+        let _json = not_found(&mut env, 1);
+        // The fallback to the crate's default target 404s too.
+        let _default: Vec<_> = [Some(rustdoc_types::FORMAT_VERSION), None]
+            .into_iter()
+            .map(|format| {
+                let url = build_download_url("missing", "1.0.0", None, format);
+                env.server
+                    .mock("GET", url.as_str())
+                    .with_status(404)
+                    .create()
+            })
+            .collect();
+        let _status = env
+            .server
+            .mock(
+                "GET",
+                mockito::Matcher::Regex(r"^/crate/missing/.*1\.0\.0/status\.json$".into()),
+            )
+            .with_status(status)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create();
+        let Err(err) = get_docs(env.context(), "missing", &VERSION, LINUX).await else {
+            panic!("no docs");
+        };
+        assert!(err.to_string().contains(expected), "{err}");
+        Ok(())
     }
 
     #[tokio::test]

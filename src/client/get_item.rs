@@ -10,7 +10,7 @@ use crate::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use rmcp::schemars;
-use rustdoc_types::{Id, Impl, ItemEnum};
+use rustdoc_types::{Id, Impl, ItemEnum, StructKind, VariantKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -43,13 +43,13 @@ pub(crate) struct ItemRecord {
     pub(crate) id: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
-    /// Canonical path of the item — may differ from the path the caller
-    /// asked for (e.g. asking for `axum::Router` returns `axum::routing::Router`).
+    /// The shortest path the item can be imported by — may differ from the
+    /// path the caller asked for (`axum::routing::Router` returns `axum::Router`).
     pub(crate) path: String,
     pub(crate) kind: ItemKind,
     /// Rust source: the signature of functions, the declaration of structs,
-    /// enums, unions, traits, aliases, constants, statics and macros. `inner`
-    /// is omitted then.
+    /// enums, unions, traits, aliases, constants, statics, macros, variants,
+    /// fields and associated items. `inner` is omitted then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) signature: Option<String>,
     /// Structured rustdoc representation — signature, generics, where-clauses,
@@ -64,6 +64,11 @@ pub(crate) struct ItemRecord {
     pub(crate) sealed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) span: Option<rustdoc_types::Span>,
+    /// What the item needs to be available, from its `#[doc(cfg(...))]`:
+    /// `feature = "process"`, `all(unix, feature = "net")`. Only set when the
+    /// crate documents it on the item itself, not on a parent module.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cfg: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) attrs: Vec<rustdoc_types::Attribute>,
     /// Raw doc string from `///` comments. Only present when `verbosity = "full"`.
@@ -98,10 +103,11 @@ pub(crate) fn get_item(
         deprecation: item.deprecation.clone(),
         sealed: docs.importable.is_sealed(&id),
         span: item.span.clone(),
+        cfg: doc_cfg(&item.attrs),
         attrs: item
             .attrs
             .iter()
-            .filter(|attr| !is_cfg_trace(attr))
+            .filter(|attr| !is_cfg(attr))
             .cloned()
             .collect(),
         docs: None,
@@ -111,7 +117,8 @@ pub(crate) fn get_item(
     record.signature = match (&item.inner, &item.name) {
         (ItemEnum::Function(f), Some(name)) => Some(render::function(name, f)),
         _ => render::declaration(docs, item),
-    };
+    }
+    .map(|signature| render::name_crate(docs, signature));
     if record.signature.is_none() {
         record.inner = Some(item.inner.clone());
     }
@@ -126,12 +133,30 @@ pub(crate) fn get_item(
     Ok(record)
 }
 
-/// rustc's record of `#[cfg]`s it already evaluated, with source spans:
-/// `#[attr = CfgTrace([NameValue { name: "feature", ..., span: ... }])]`.
-/// The readable `#[doc(cfg(...))]` next to it says the same.
-fn is_cfg_trace(attr: &rustdoc_types::Attribute) -> bool {
+/// The cfg attributes, summed up in `ItemRecord::cfg`: `#[doc(cfg(...))]`,
+/// and rustc's record of `#[cfg]`s it already evaluated, which depending on
+/// the format is `#[attr = CfgTrace(...)]` or `#[<cfg>(...)]`.
+fn is_cfg(attr: &rustdoc_types::Attribute) -> bool {
     matches!(attr, rustdoc_types::Attribute::Other(s)
-        if s.starts_with("#[attr = CfgTrace(") || s.starts_with("#[attr = CfgAttrTrace("))
+        if ["#[doc(cfg(", "#[<cfg", "#[attr = CfgTrace(", "#[attr = CfgAttrTrace("]
+            .iter()
+            .any(|prefix| s.starts_with(prefix)))
+}
+
+/// `X` from `#[doc(cfg(X))]`; several are combined with `all(...)`.
+fn doc_cfg(attrs: &[rustdoc_types::Attribute]) -> Option<String> {
+    let cfgs: Vec<&str> = attrs
+        .iter()
+        .filter_map(|attr| match attr {
+            rustdoc_types::Attribute::Other(s) => s.strip_prefix("#[doc(cfg(")?.strip_suffix("))]"),
+            _ => None,
+        })
+        .collect();
+    match cfgs.as_slice() {
+        [] => None,
+        [cfg] => Some(cfg.to_string()),
+        _ => Some(format!("all({})", cfgs.join(", "))),
+    }
 }
 
 /// The item at `path`: any path it can be imported by (`axum::Router`),
@@ -282,8 +307,8 @@ pub(crate) fn resolve_items<'a>(
         canonical.sort_by_key(|(id, _)| *id);
         return canonical;
     }
-    // Methods, associated items and variants (`Type::method`,
-    // `Trait::method`, `Enum::Variant`) have no path of their own, so look
+    // Methods, associated items, variants and fields (`Type::method`,
+    // `Trait::method`, `Enum::Variant`, `Struct::field`) have no path of their own, so look
     // the last segment up on the parent item.
     let Some((name, parent)) = path.split_last().filter(|(_, parent)| !parent.is_empty()) else {
         return Vec::new();
@@ -296,8 +321,8 @@ pub(crate) fn resolve_items<'a>(
         .collect()
 }
 
-/// Find a member named `name` on a trait or type. For types, enum variants
-/// come first, then inherent impls, then trait impls; blanket impls are
+/// Find a member named `name` on a trait or type. For types, fields and
+/// enum variants come first, then inherent impls, then trait impls; blanket impls are
 /// skipped.
 fn find_member<'a>(
     docs: &'a rustdoc_types::Crate,
@@ -310,14 +335,27 @@ fn find_member<'a>(
             .filter(|item| item.name.as_deref() == Some(name))
             .map(|item| (*id, item))
     };
-    match &parent.inner {
+    // Fields (`Parts::headers`, tuple fields by index), then impl members.
+    let fields: Vec<&Id> = match &parent.inner {
         ItemEnum::Trait(t) => return t.items.iter().find_map(named),
-        ItemEnum::Enum(e) => {
-            if let Some(found) = e.variants.iter().find_map(named) {
-                return Some(found);
-            }
+        ItemEnum::Enum(e) => e.variants.iter().collect(),
+        ItemEnum::Struct(s) => match &s.kind {
+            StructKind::Plain { fields, .. } => fields.iter().collect(),
+            StructKind::Tuple(fields) => fields.iter().flatten().collect(),
+            StructKind::Unit => Vec::new(),
+        },
+        ItemEnum::Union(u) => u.fields.iter().collect(),
+        ItemEnum::Variant(v) => {
+            return match &v.kind {
+                VariantKind::Struct { fields, .. } => fields.iter().find_map(named),
+                VariantKind::Tuple(fields) => fields.iter().flatten().find_map(named),
+                VariantKind::Plain => None,
+            };
         }
-        _ => {}
+        _ => Vec::new(),
+    };
+    if let Some(found) = fields.into_iter().find_map(named) {
+        return Some(found);
     }
     let impls: Vec<&Impl> = type_impls(docs, parent)?
         .filter(|imp| imp.blanket_impl.is_none())
@@ -450,20 +488,23 @@ mod tests {
     }
 
     #[test]
-    fn cfg_trace_attributes_are_noise() {
-        use rustdoc_types::Attribute;
-        assert!(is_cfg_trace(&Attribute::Other(
-            "#[attr = CfgTrace([NameValue { name: \"feature\", span: x }])]".into()
-        )));
-        assert!(is_cfg_trace(&Attribute::Other(
-            "#[attr = CfgAttrTrace([])]".into()
-        )));
-        assert!(!is_cfg_trace(&Attribute::Other(
-            "#[doc(cfg(feature = \"rt\"))]".into()
-        )));
-        assert!(!is_cfg_trace(&Attribute::Other(
-            "#[attr = TrackCaller]".into()
-        )));
+    fn cfg_attributes_become_the_cfg_field() {
+        use rustdoc_types::Attribute::Other;
+        let attrs = [
+            Other("#[attr = CfgTrace([NameValue { name: \"feature\", span: x }])]".into()),
+            Other("#[<cfg>(feature = \"process\")]".into()),
+            Other("#[<cfg_attr_trace>(docsrs, doc(cfg(feature = \"process\")))]".into()),
+            Other("#[doc(cfg(feature = \"process\"))]".into()),
+            Other("#[doc(cfg(unix))]".into()),
+            Other("#[attr = TrackCaller]".into()),
+        ];
+        assert_eq!(
+            doc_cfg(&attrs).as_deref(),
+            Some("all(feature = \"process\", unix)")
+        );
+        let kept: Vec<_> = attrs.iter().filter(|attr| !is_cfg(attr)).collect();
+        assert_eq!(kept, [&Other("#[attr = TrackCaller]".into())]);
+        assert_eq!(doc_cfg(&attrs[..1]), None);
     }
 
     #[tokio::test]

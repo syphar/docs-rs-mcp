@@ -28,12 +28,12 @@ pub(crate) struct Impl {
 pub(crate) fn list_impls(docs: &LoadedDocs, type_path: &[&str]) -> Result<Vec<Impl>, Error> {
     let (_id, item) = find_item(docs, type_path)?;
     let mut out: Vec<Impl> = type_impls(docs, item)
-        .ok_or_else(|| Error::wrong_kind(type_path, "type"))?
+        .ok_or_else(|| Error::not_a_type(type_path, item))?
         .filter_map(|imp| {
             let trait_ = imp.trait_.as_ref()?;
             Some(Impl {
                 trait_path: full_path(docs, trait_),
-                signature: render::impl_header(imp),
+                signature: render::name_crate(docs, render::impl_header(imp)),
                 is_synthetic: imp.is_synthetic,
                 is_blanket: imp.blanket_impl.is_some(),
             })

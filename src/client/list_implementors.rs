@@ -90,7 +90,7 @@ fn implementor(docs: &LoadedDocs, imp: &rustdoc_types::Impl) -> Implementor {
     };
     Implementor {
         type_path,
-        signature: render::impl_header(imp),
+        signature: render::name_crate(docs, render::impl_header(imp)),
     }
 }
 

@@ -130,10 +130,17 @@ pub(crate) async fn query_following_reexports<T>(
         let segments: Vec<&str> = path.split("::").collect();
         let err = match query(&docs, &segments) {
             Ok(found) => return Ok((docs, found, source)),
-            // Not in the other crate either: say so about the path that was
-            // asked, not `clap_builder::...`, which the caller doesn't use.
+            // Errors name the path that was asked, not `clap_builder::...`,
+            // which the caller doesn't use.
             Err(Error::ItemNotFound(_)) if source.is_some() => {
                 return Err(Error::ItemNotFound(asked.to_string()));
+            }
+            Err(Error::TraitNotType(_)) => return Err(Error::TraitNotType(asked.to_string())),
+            Err(Error::WrongKind { expected, .. }) => {
+                return Err(Error::WrongKind {
+                    path: asked.to_string(),
+                    expected,
+                });
             }
             Err(err) => err,
         };

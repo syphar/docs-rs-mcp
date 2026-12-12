@@ -96,6 +96,27 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
             .collect();
         format!("({})", fields.join(", "))
     };
+    // `Name(A, B) = 3` or `Name { a: A }`, without the trailing comma.
+    let variant = |v: &Item, indent: &str| {
+        let ItemEnum::Variant(variant) = &v.inner else {
+            return None;
+        };
+        let name = v.name.as_deref()?;
+        let body = match &variant.kind {
+            VariantKind::Plain => String::new(),
+            VariantKind::Tuple(fields) => tuple_fields(fields, ""),
+            VariantKind::Struct {
+                fields,
+                has_stripped_fields,
+            } => named_fields(fields, *has_stripped_fields, indent).replace("    pub ", "    "),
+        };
+        let discriminant = variant
+            .discriminant
+            .as_ref()
+            .map(|d| format!(" = {}", d.expr))
+            .unwrap_or_default();
+        Some(format!("{name}{body}{discriminant}"))
+    };
     let decl = match &item.inner {
         ItemEnum::Struct(s) => {
             let head = format!("pub struct {name}{}", generic_params(&s.generics));
@@ -123,27 +144,7 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
                 .variants
                 .iter()
                 .filter_map(|id| docs.index.get(id))
-                .filter_map(|v| {
-                    let ItemEnum::Variant(variant) = &v.inner else {
-                        return None;
-                    };
-                    let name = v.name.as_deref()?;
-                    let body = match &variant.kind {
-                        VariantKind::Plain => String::new(),
-                        VariantKind::Tuple(fields) => tuple_fields(fields, ""),
-                        VariantKind::Struct {
-                            fields,
-                            has_stripped_fields,
-                        } => named_fields(fields, *has_stripped_fields, "    ")
-                            .replace("    pub ", "    "),
-                    };
-                    let discriminant = variant
-                        .discriminant
-                        .as_ref()
-                        .map(|d| format!(" = {}", d.expr))
-                        .unwrap_or_default();
-                    Some(format!("    {name}{body}{discriminant},"))
-                })
+                .filter_map(|v| Some(format!("    {},", variant(v, "    ")?)))
                 .collect();
             if e.has_stripped_variants {
                 lines.push("    /* private variants */".to_string());
@@ -165,39 +166,11 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
                 .items
                 .iter()
                 .filter_map(|id| docs.index.get(id))
-                .filter_map(|member| {
-                    let name = member.name.as_deref()?;
-                    Some(match &member.inner {
-                        ItemEnum::Function(f) => format!("    {};", function(name, f)),
-                        ItemEnum::AssocType {
-                            generics,
-                            bounds: b,
-                            type_,
-                            ..
-                        } => {
-                            let b = if b.is_empty() {
-                                String::new()
-                            } else {
-                                format!(": {}", bounds(b))
-                            };
-                            let default = type_.as_ref().map(|t| format!(" = {}", ty(t)));
-                            format!(
-                                "    type {name}{}{b}{}{};",
-                                generic_params(generics),
-                                where_clause(generics),
-                                default.unwrap_or_default()
-                            )
-                        }
-                        ItemEnum::AssocConst { type_, value, .. } => {
-                            let value = value.as_ref().map(|v| format!(" = {v}"));
-                            format!(
-                                "    const {name}: {}{};",
-                                ty(type_),
-                                value.unwrap_or_default()
-                            )
-                        }
-                        _ => return None,
-                    })
+                .filter_map(|member| match &member.inner {
+                    ItemEnum::Function(f) => {
+                        Some(format!("    {};", function(member.name.as_deref()?, f)))
+                    }
+                    _ => Some(format!("    {}", assoc_item(member)?)),
                 })
                 .collect();
             format!(
@@ -240,9 +213,88 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
         },
         // Its contents are what `list_module` returns.
         ItemEnum::Module(_) => format!("pub mod {name};"),
+        ItemEnum::Variant(_) => variant(item, "")?,
+        ItemEnum::AssocType { .. } | ItemEnum::AssocConst { .. } => assoc_item(item)?,
+        ItemEnum::StructField(t) => format!("{}{name}: {}", visibility(item), ty(t)),
         _ => return None,
     };
     Some(decl)
+}
+
+/// `crate::header::HeaderMap` as written in http's source means http's own
+/// item; outside the crate that reads `http::header::HeaderMap`.
+pub(crate) fn name_crate(docs: &Crate, rendered: String) -> String {
+    let Some(krate) = docs
+        .paths
+        .get(&docs.root)
+        .and_then(|root| root.path.first())
+    else {
+        return rendered;
+    };
+    let mut out = String::with_capacity(rendered.len());
+    let mut rest = rendered.as_str();
+    while let Some(at) = rest.find("crate::") {
+        // Not the end of a longer name (`my_crate::`, `$crate::`).
+        let part_of_name = rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+        out.push_str(&rest[..at]);
+        out.push_str(if part_of_name { "crate" } else { krate });
+        out.push_str("::");
+        rest = &rest[at + "crate::".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `type Name: Bound = Default;` or `const NAME: Type = value;`, as in a
+/// trait or impl.
+fn assoc_item(item: &Item) -> Option<String> {
+    let name = item.name.as_deref()?;
+    let vis = visibility(item);
+    Some(match &item.inner {
+        ItemEnum::AssocType {
+            generics,
+            bounds: b,
+            type_,
+            ..
+        } => {
+            let b = if b.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", bounds(b))
+            };
+            let default = type_.as_ref().map(|t| format!(" = {}", ty(t)));
+            format!(
+                "{vis}type {name}{}{b}{}{};",
+                generic_params(generics),
+                where_clause(generics),
+                default.unwrap_or_default()
+            )
+        }
+        ItemEnum::AssocConst { type_, value, .. } => {
+            // rustdoc writes `_` for values it doesn't show.
+            let value = value
+                .as_deref()
+                .filter(|v| *v != "_")
+                .map(|v| format!(" = {v}"));
+            format!(
+                "{vis}const {name}: {}{};",
+                ty(type_),
+                value.unwrap_or_default()
+            )
+        }
+        _ => return None,
+    })
+}
+
+/// `pub ` for public items; trait members and enum fields have none.
+fn visibility(item: &Item) -> &'static str {
+    match item.visibility {
+        Visibility::Public => "pub ",
+        _ => "",
+    }
 }
 
 /// `<A, B: Bound>`, or empty. `impl Trait` arguments show up as synthetic
@@ -564,6 +616,7 @@ fn join(parts: impl Iterator<Item = String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::name_crate;
     use crate::{
         client::{
             get_item::{Verbosity, get_item},
@@ -614,8 +667,8 @@ mod tests {
     #[test_case("axum::extract::Path", "pub struct Path<T>(pub T);")]
     #[test_case(
         "axum::extract::ws::Message",
-        "pub enum Message {\n    Text(Utf8Bytes),\n    Binary(crate::body::Bytes),\n    \
-         Ping(crate::body::Bytes),\n    Pong(crate::body::Bytes),\n    Close(Option<CloseFrame>),\n}"
+        "pub enum Message {\n    Text(Utf8Bytes),\n    Binary(axum::body::Bytes),\n    \
+         Ping(axum::body::Bytes),\n    Pong(axum::body::Bytes),\n    Close(Option<CloseFrame>),\n}"
     )]
     #[test_case(
         "axum::handler::Handler",
@@ -632,6 +685,42 @@ mod tests {
         let item = get_item(&docs, &path, Verbosity::Signature).expect("item exists");
         assert_eq!(item.signature.as_deref(), Some(expected));
         assert!(item.inner.is_none());
+        Ok(())
+    }
+
+    #[test_case("axum::routing::MethodFilter::GET", "pub const GET: Self;"; "assoc const")]
+    #[test_case(
+        "axum::serve::Listener::Io",
+        "type Io: AsyncRead + AsyncWrite + Unpin + Send + 'static;";
+        "assoc type"
+    )]
+    #[test_case("axum::extract::ws::Message::Text", "Text(Utf8Bytes)"; "tuple variant")]
+    #[test_case(
+        "axum::extract::path::ErrorKind::ParseErrorAtIndex",
+        "ParseErrorAtIndex {\n    index: usize,\n    value: String,\n    expected_type: &'static str,\n}";
+        "struct variant"
+    )]
+    #[test_case("axum::extract::ws::CloseFrame::code", "pub code: CloseCode"; "struct field")]
+    #[test_case(
+        "axum::extract::path::ErrorKind::ParseErrorAtIndex::index",
+        "index: usize";
+        "variant field"
+    )]
+    #[tokio::test]
+    async fn renders_members(path: &str, expected: &str) -> anyhow::Result<()> {
+        renders_declarations(path, expected).await
+    }
+
+    #[tokio::test]
+    async fn names_the_crate_instead_of_crate() -> anyhow::Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        assert_eq!(
+            name_crate(
+                &docs,
+                "fn f(a: crate::A, b: Vec<crate::b::B>) -> my_crate::C".to_string()
+            ),
+            "fn f(a: axum::A, b: Vec<axum::b::B>) -> my_crate::C"
+        );
         Ok(())
     }
 

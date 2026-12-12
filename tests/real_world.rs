@@ -77,7 +77,22 @@ async fn run(args: &[&str]) -> String {
     &[r#""path":"aws_sdk_s3::operation::put_object::PutObject""#], &[]; "aws-sdk-s3 search")]
 #[test_case(&["search-items", "web-sys", "0.3.107", "--query", "HtmlCanvasElement", "--limit", "1"],
     &[r#""path":"web_sys::HtmlCanvasElement""#], &[]; "web-sys search")]
+// members, cfg, crate paths
+#[test_case(&["get-item", "http", "1.3.1", "http::StatusCode::NOT_FOUND", "--verbosity", "signature"],
+    &["pub const NOT_FOUND: StatusCode;"], &[r#""inner""#]; "assoc const")]
+#[test_case(&["get-item", "serde_json", "1.0.145", "serde_json::Value::String", "--verbosity", "signature"],
+    &[r#""signature":"String("#], &[r#""inner""#]; "enum variant")]
+#[test_case(&["get-item", "tower", "0.5.2", "tower::Service::Future", "--verbosity", "signature"],
+    &["type Future: Future<Output = Result<Self::Response, Self::Error>>;"], &[r#""inner""#]; "assoc type")]
+#[test_case(&["get-item", "http", "1.3.1", "http::request::Parts::headers", "--verbosity", "signature"],
+    &["pub headers: http::header::HeaderMap<http::header::HeaderValue>"], &["crate::"]; "struct field")]
+#[test_case(&["get-item", "nix", "0.30.1", "nix::unistd::fork", "--verbosity", "signature"],
+    &[r#""cfg":"feature = \"process\"""#, "nix::Result<ForkResult>"], &["<cfg"]; "feature requirement")]
+#[test_case(&["list-methods", "itertools", "0.14.0", "itertools::Itertools"],
+    &["error: itertools::Itertools is a trait, not a type"], &[]; "list methods of a trait")]
 // versions
+#[test_case(&["get-item", "tokio", "0.1.22", "tokio::spawn"],
+    &["error: docs.rs has tokio 0.1.22, but no rustdoc JSON for it"], &[]; "release without rustdoc json")]
 #[test_case(&["resolve-version", "serde", "2.0"],
     &["error: docs.rs has no version of serde matching ^2.0"], &[]; "no matching version")]
 #[tokio::test]

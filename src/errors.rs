@@ -15,6 +15,22 @@ pub(crate) enum Error {
     )]
     NoMatchingVersion { krate: String, req: String },
 
+    #[error(
+        "docs.rs has {krate} {version}, but no rustdoc JSON for it: {}; try another \
+         version (resolve_version), or readme, changelog and find_examples, which read \
+         the source",
+        if *.build_failed {
+            "its docs build failed"
+        } else {
+            "releases built before docs.rs made rustdoc JSON have none"
+        }
+    )]
+    NoRustdocJson {
+        krate: String,
+        version: semver::Version,
+        build_failed: bool,
+    },
+
     #[error("missing source file in crate: {0}")]
     MissingSourceFile(String),
 
@@ -33,6 +49,12 @@ pub(crate) enum Error {
 
     #[error("item not found: {0}")]
     ItemNotFound(String),
+
+    #[error(
+        "{0} is a trait, not a type; get_item shows its methods, list_implementors \
+         the types that implement it"
+    )]
+    TraitNotType(String),
 
     #[error("{path} is not a {expected}")]
     WrongKind {
@@ -100,6 +122,14 @@ impl Error {
     }
 
     /// `path` resolves, but to an item other than the `expected` kind.
+    /// For tools that need a type: a trait gets pointed to the trait tools.
+    pub(crate) fn not_a_type(path: &[&str], item: &rustdoc_types::Item) -> Self {
+        match item.inner {
+            rustdoc_types::ItemEnum::Trait(_) => Error::TraitNotType(path.join("::")),
+            _ => Self::wrong_kind(path, "type"),
+        }
+    }
+
     pub(crate) fn wrong_kind(path: &[&str], expected: &'static str) -> Self {
         Error::WrongKind {
             path: path.join("::"),

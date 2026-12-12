@@ -41,7 +41,7 @@ pub(crate) struct Method {
 ///   - Only function-shaped items are returned (no associated consts/types).
 pub(crate) fn list_methods(docs: &LoadedDocs, type_path: &[&str]) -> Result<Vec<Method>, Error> {
     let (type_id, item) = find_item(docs, type_path)?;
-    let impls = type_impls(docs, item).ok_or_else(|| Error::wrong_kind(type_path, "type"))?;
+    let impls = type_impls(docs, item).ok_or_else(|| Error::not_a_type(type_path, item))?;
 
     let mut methods: Vec<Method> = Vec::new();
     for imp in impls {
@@ -69,7 +69,10 @@ pub(crate) fn list_methods(docs: &LoadedDocs, type_path: &[&str]) -> Result<Vec<
             methods.push(Method {
                 name,
                 kind: method.inner.item_kind().into(),
-                signature: render::function(method.name.as_deref().unwrap_or_default(), f),
+                signature: render::name_crate(
+                    docs,
+                    render::function(method.name.as_deref().unwrap_or_default(), f),
+                ),
                 via_trait: via_trait.clone(),
                 summary: summary_of(method),
                 deprecated: method.deprecation.is_some(),
@@ -156,6 +159,18 @@ mod tests {
             list_methods(&docs, &path),
             Err(Error::ItemNotFound(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn traits_point_to_the_trait_tools() -> Result<()> {
+        let docs = docs_fixture("axum_0.8.9.json.zst").await?;
+        let err = list_methods(&docs, &["axum", "handler", "Handler"]).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("is a trait, not a type; get_item shows its methods"),
+            "{err}"
+        );
         Ok(())
     }
 }
