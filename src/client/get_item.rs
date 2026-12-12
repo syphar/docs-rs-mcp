@@ -1,10 +1,10 @@
 use crate::{
     client::{
         get_docs::LoadedDocs,
-        items::{best_path, external_use, type_impls},
+        items::{ExternalUse, best_path, external_use, type_impls},
         render,
     },
-    errors::Error,
+    errors::{Error, GlobSource},
     types::rustdoc_types::ItemKind,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -207,6 +207,34 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
     })
 }
 
+/// The `pub use`s from other crates in `module`, also those that an
+/// in-crate glob brings in: `leptos::prelude` has `pub use export_types::*;`
+/// and that private module has `pub use reactive_graph::signal::*;`.
+fn external_uses_in<'a>(
+    docs: &'a rustdoc_types::Crate,
+    module: &'a rustdoc_types::Module,
+) -> Vec<ExternalUse<'a>> {
+    let mut out = Vec::new();
+    let mut modules = vec![module];
+    // Globs can form cycles (`pub use super::*`).
+    let mut seen = Vec::new();
+    while let Some(module) = modules.pop() {
+        for item in module.items.iter().filter_map(|id| docs.index.get(id)) {
+            if let Some(ext) = external_use(docs, item) {
+                out.push(ext);
+            } else if let ItemEnum::Use(u) = &item.inner
+                && u.is_glob
+                && let Some(target) = u.id.filter(|id| !seen.contains(id))
+                && let Some(ItemEnum::Module(inner)) = docs.index.get(&target).map(|i| &i.inner)
+            {
+                seen.push(target);
+                modules.push(inner);
+            }
+        }
+    }
+    out
+}
+
 fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
     let (name, parent) = path.split_last()?;
     let module = resolve_items(docs, parent)
@@ -216,11 +244,12 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
             _ => None,
         })?;
     let external_uses = || {
-        module.items.iter().filter_map(|id| {
-            let ext = external_use(docs, docs.index.get(id)?)?;
-            let source = ext.source()?;
-            Some((ext, source))
-        })
+        external_uses_in(docs, module)
+            .into_iter()
+            .filter_map(|ext| {
+                let source = ext.source()?;
+                Some((ext, source))
+            })
     };
     let named = external_uses().find_map(|(ext, (source_crate, source_version))| {
         if ext.import.is_glob || ext.import.name != *name {
@@ -238,16 +267,21 @@ fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
         })
     });
     // `clap::Parser` comes from `pub use clap_builder::*`: which names that
-    // brings in is only known from the other crate's docs.
+    // brings in is only known from the other crate's docs. A prelude can
+    // have several (`polars::prelude`), and any of them can have the name.
     named.or_else(|| {
-        external_uses().find(|(ext, _)| ext.import.is_glob).map(
-            |(ext, (source_crate, source_version))| Error::ExternalGlob {
-                path: path.join("::"),
+        let globs: Vec<GlobSource> = external_uses()
+            .filter(|(ext, _)| ext.import.is_glob)
+            .map(|(ext, (source_crate, source_version))| GlobSource {
                 source_path: ext.source_path().to_string(),
                 source_crate,
                 source_version,
-            },
-        )
+            })
+            .collect();
+        (!globs.is_empty()).then(|| Error::ExternalGlob {
+            path: path.join("::"),
+            globs,
+        })
     })
 }
 
@@ -258,11 +292,10 @@ pub(crate) fn external_target(docs: &LoadedDocs, path: &[&str]) -> Option<Id> {
     resolve_items(docs, parent)
         .into_iter()
         .find_map(|(_, item)| match &item.inner {
-            ItemEnum::Module(m) => m.items.iter().find_map(|id| {
-                external_use(docs, docs.index.get(id)?)
-                    .filter(|ext| !ext.import.is_glob && ext.import.name == *name)
-                    .map(|ext| ext.target)
-            }),
+            ItemEnum::Module(m) => external_uses_in(docs, m)
+                .into_iter()
+                .find(|ext| !ext.import.is_glob && ext.import.name == *name)
+                .map(|ext| ext.target),
             _ => None,
         })
 }
@@ -518,10 +551,11 @@ mod tests {
         // `axum::extract::rejection` has `pub use axum_core::extract::rejection::*`.
         let err =
             find_item(&docs, &["axum", "extract", "rejection", "BytesRejection"]).unwrap_err();
-        let Error::ExternalGlob { source_crate, .. } = &err else {
+        let Error::ExternalGlob { globs, .. } = &err else {
             panic!("expected ExternalGlob, got {err:?}");
         };
-        assert_eq!(source_crate, "axum-core");
+        assert_eq!(globs.len(), 1);
+        assert_eq!(globs[0].source_crate, "axum-core");
         // A missing module stays not-found, even though the crate root has globs
         // further up.
         let err = find_item(&docs, &["axum", "Nope", "x"]).unwrap_err();

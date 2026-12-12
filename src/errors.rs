@@ -3,6 +3,28 @@ use reqwest::Url;
 use rmcp::ErrorData;
 use std::{io, sync::Arc};
 
+/// One `pub use other_crate::path::*;`.
+#[derive(Clone, Debug)]
+pub(crate) struct GlobSource {
+    pub(crate) source_path: String,
+    pub(crate) source_crate: String,
+    pub(crate) source_version: Option<String>,
+}
+
+impl std::fmt::Display for GlobSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`pub use {}::*` (crate {}",
+            self.source_path, self.source_crate
+        )?;
+        if let Some(version) = &self.source_version {
+            write!(f, " {version}")?;
+        }
+        write!(f, ")")
+    }
+}
+
 /// Cloneable, so errors from the moka caches (`Arc<Error>`) keep their variant.
 #[derive(Clone, Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -86,15 +108,14 @@ pub(crate) enum Error {
     },
 
     #[error(
-        "{path} is not in these docs, but `pub use {source_path}::*` re-exports \
-         everything from crate {source_crate}{} there; look it up in that crate",
-        source_version.as_ref().map(|v| format!(" {v}")).unwrap_or_default()
+        "{path} is not in these docs, but could come from a glob re-export there: {}; \
+         look it up in {}",
+        globs.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+        if globs.len() == 1 { "that crate" } else { "those crates" }
     )]
     ExternalGlob {
         path: String,
-        source_path: String,
-        source_crate: String,
-        source_version: Option<String>,
+        globs: Vec<GlobSource>,
     },
 
     /// trustfall-rustdoc-adapter panicked while indexing the crate.

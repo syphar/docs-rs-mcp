@@ -116,6 +116,8 @@ pub(crate) struct ReexportSource {
 /// Runs `query` against the docs of `args`. When `path` leads into another
 /// crate (`pub use bytes::Bytes;`, `pub use clap_builder::*;`), runs it again
 /// on that crate's docs with the path translated, as often as it leads on.
+/// A module with several glob re-exports (`polars::prelude`) gives several
+/// crates to try, one after the other.
 pub(crate) async fn query_following_reexports<T>(
     context: &Context,
     args: &DocsArgs,
@@ -126,18 +128,23 @@ pub(crate) async fn query_following_reexports<T>(
     let mut docs = args.load(context).await?;
     let mut path = path.to_string();
     let mut source = None;
-    // Crates already asked; dependencies have no cycles, but malformed docs
-    // could point back.
-    let mut visited = vec![(args.krate.to_string(), Some(args.version.to_string()))];
+    // Where to look next: `(crate, version, path there)`, last first.
+    let mut pending: Vec<(String, Option<String>, String)> = Vec::new();
+    // Already tried; dependencies have no cycles, but malformed docs could
+    // point back.
+    let mut visited = Vec::new();
+    // The first pointer into other crates, and whether docs of one failed
+    // to load: then the pointer says more than "not found".
+    let mut pointer = None;
+    let mut failed_to_load = false;
     loop {
         let segments: Vec<&str> = path.split("::").collect();
-        let err = match query(&docs, &segments) {
+        match query(&docs, &segments) {
             Ok(found) => return Ok((docs, found, source)),
+            // Not in that crate: another glob may have it.
+            Err(Error::ItemNotFound(_)) if source.is_some() => {}
             // Errors name the path that was asked, not `clap_builder::...`,
             // which the caller doesn't use.
-            Err(Error::ItemNotFound(_)) if source.is_some() => {
-                return Err(Error::ItemNotFound(asked.to_string()));
-            }
             Err(Error::TraitNotType(_)) => return Err(Error::TraitNotType(asked.to_string())),
             Err(Error::WrongKind { expected, .. }) => {
                 return Err(Error::WrongKind {
@@ -145,55 +152,73 @@ pub(crate) async fn query_following_reexports<T>(
                     expected,
                 });
             }
-            Err(err) => err,
-        };
-        // The start of `path` that is the other crate's `source_path`.
-        let (replaced, source_path, source_crate, source_version) = match &err {
-            Error::ExternalReexport {
-                path,
-                source_path,
-                source_crate,
-                source_version,
-                ..
-            } => (path.as_str(), source_path, source_crate, source_version),
-            // The glob's module path, without the name looked up in it.
-            Error::ExternalGlob {
-                path,
-                source_path,
-                source_crate,
-                source_version,
-            } => (
-                path.rsplit_once("::").map_or("", |(module, _)| module),
-                source_path,
-                source_crate,
-                source_version,
-            ),
-            _ => return Err(err),
-        };
-        let next_crate = (source_crate.clone(), source_version.clone());
-        if visited.contains(&next_crate) {
-            return Err(err);
+            Err(err) => {
+                // `(start of path, what it is in the other crate, crate, version)`
+                let leads: Vec<(&str, &str, &str, &Option<String>)> = match &err {
+                    Error::ExternalReexport {
+                        path,
+                        source_path,
+                        source_crate,
+                        source_version,
+                        ..
+                    } => vec![(path, source_path, source_crate, source_version)],
+                    // The glob's module path, without the name looked up in it.
+                    Error::ExternalGlob { path, globs } => globs
+                        .iter()
+                        .map(|glob| {
+                            (
+                                path.rsplit_once("::").map_or("", |(module, _)| module),
+                                glob.source_path.as_str(),
+                                glob.source_crate.as_str(),
+                                &glob.source_version,
+                            )
+                        })
+                        .collect(),
+                    _ => return Err(err),
+                };
+                let next: Vec<_> = leads
+                    .into_iter()
+                    .filter_map(|(replaced, source_path, krate, version)| {
+                        let next_path = rebase(&path, replaced, source_path)?;
+                        Some((krate.to_string(), version.clone(), next_path))
+                    })
+                    .collect();
+                pending.extend(next.into_iter().rev());
+                pointer.get_or_insert(err);
+            }
         }
-        visited.push(next_crate);
-        // Missing or unsupported docs: the pointer in `err` says more.
-        let Some((next, version)) = args
-            .load_other(context, source_crate, source_version.as_deref())
-            .await
-        else {
-            return Err(err);
-        };
-        let Some(next_path) = rebase(&path, replaced, source_path) else {
-            return Err(err);
-        };
-        source = Some(ReexportSource {
-            source_crate: source_crate.clone(),
-            source_version: version.to_string(),
-            source_path: next_path.clone(),
-        });
-        docs = next;
-        path = next_path;
+        // The next crate whose docs load.
+        loop {
+            let Some(lead) = pending.pop() else {
+                return Err(match pointer {
+                    Some(err) if source.is_none() || failed_to_load => err,
+                    _ => Error::ItemNotFound(asked.to_string()),
+                });
+            };
+            if visited.contains(&lead) || visited.len() >= MAX_CRATES {
+                continue;
+            }
+            visited.push(lead.clone());
+            let (krate, version, next_path) = lead;
+            let Some((next, version)) = args.load_other(context, &krate, version.as_deref()).await
+            else {
+                failed_to_load = true;
+                continue;
+            };
+            source = Some(ReexportSource {
+                source_crate: krate,
+                source_version: version.to_string(),
+                source_path: next_path.clone(),
+            });
+            docs = next;
+            path = next_path;
+            break;
+        }
     }
 }
+
+/// Malformed docs could point in circles with ever longer paths.
+const MAX_CRATES: usize = 32;
 
 #[cfg(test)]
 mod tests {

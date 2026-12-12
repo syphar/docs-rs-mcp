@@ -90,6 +90,13 @@ async fn run(args: &[&str]) -> String {
     &[r#""cfg":"feature = \"process\"""#, "nix::Result<ForkResult>"], &["<cfg"]; "feature requirement")]
 #[test_case(&["list-methods", "itertools", "0.14.0", "itertools::Itertools"],
     &["error: itertools::Itertools is a trait, not a type"], &[]; "list methods of a trait")]
+// modules with several glob re-exports
+#[test_case(&["get-item", "polars", "0.55.2", "polars::prelude::CsvReader", "--verbosity", "signature"],
+    &[r#""path":"polars::prelude::CsvReader""#, r#""source_crate":"polars-io""#], &[]; "item behind the second glob")]
+#[test_case(&["get-item", "polars", "0.55.2", "polars::prelude::LazyFrame", "--verbosity", "signature"],
+    &["error: polars::prelude::LazyFrame is not in these docs", "crate polars-lazy 0.55.2"], &[]; "glob into a crate without docs")]
+#[test_case(&["get-item", "leptos", "0.8.23", "leptos::prelude::signal", "--verbosity", "signature"],
+    &["fn signal<T: Send + Sync + 'static>(value: T)", r#""source_crate":"reactive_graph""#], &[]; "external glob behind an in-crate glob")]
 // big listings, attributes, typos
 #[test_case(&["list-module", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::types"],
     &[r#""total_entries":1589"#], &[]; "module listing is limited")]
