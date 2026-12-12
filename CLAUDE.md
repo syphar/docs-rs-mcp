@@ -103,4 +103,9 @@ crate. Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr
 ## Conventions
 
 - One commit per change; messages are lowercase imperative and explain why.
+- Add every user-visible change to `CHANGELOG.md` under `[Unreleased]`, in the
+  same commit ([Keep a Changelog](https://keepachangelog.com/en/1.0.0/) sections:
+  Added, Changed, Deprecated, Removed, Fixed, Security). On release, rename it to
+  `[<version>] - <date>`, add a new empty `[Unreleased]` and update the compare
+  links at the bottom.
 - In server mode nothing may write to stdout (JSON-RPC over stdio).
