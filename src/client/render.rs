@@ -173,13 +173,17 @@ pub(crate) fn declaration(docs: &Crate, item: &Item) -> Option<String> {
                     _ => Some(format!("    {}", assoc_item(member)?)),
                 })
                 .collect();
+            let body = if members.is_empty() {
+                " {}".to_string()
+            } else {
+                format!(" {{\n{}\n}}", members.join("\n"))
+            };
             format!(
-                "pub {}{}trait {name}{}{supertraits}{} {{\n{}\n}}",
+                "pub {}{}trait {name}{}{supertraits}{}{body}",
                 if t.is_unsafe { "unsafe " } else { "" },
                 if t.is_auto { "auto " } else { "" },
                 generic_params(&t.generics),
                 where_clause(&t.generics),
-                members.join("\n")
             )
         }
         ItemEnum::TypeAlias(a) => format!(
@@ -689,6 +693,11 @@ mod tests {
     }
 
     #[test_case("axum::routing::MethodFilter::GET", "pub const GET: Self;"; "assoc const")]
+    #[test_case(
+        "axum::middleware::map_request::private::Sealed",
+        "pub trait Sealed<B> {}";
+        "empty trait"
+    )]
     #[test_case(
         "axum::serve::Listener::Io",
         "type Io: AsyncRead + AsyncWrite + Unpin + Send + 'static;";
