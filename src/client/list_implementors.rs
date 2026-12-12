@@ -1,10 +1,6 @@
 use crate::{
     client::get_docs::LoadedDocs,
-    client::{
-        get_item::{external_target, find_item},
-        items::full_path,
-        render,
-    },
+    client::{get_item::find_item, items::full_path, reexports::external_target, render},
     errors::Error,
 };
 use rustdoc_types::{ItemEnum, Type};

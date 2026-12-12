@@ -14,6 +14,7 @@ pub(crate) mod list_module;
 pub(crate) mod manifest_dependencies;
 pub(crate) mod paths;
 pub(crate) mod readme;
+pub(crate) mod reexports;
 pub(crate) mod render;
 pub(crate) mod search_items;
 pub(crate) mod status;

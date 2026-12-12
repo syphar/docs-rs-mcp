@@ -1,7 +1,11 @@
 use crate::{
-    client::{get_docs::TargetResolution, list_module, search_items::UnexpandedExternalGlob},
+    client::{
+        get_docs::TargetResolution,
+        list_module,
+        reexports::{ReexportSource, UnexpandedExternalGlob},
+    },
     context::Context,
-    tools::{DocsArgs, ReexportSource, query_following_reexports, render_response},
+    tools::{DocsArgs, query_following_reexports, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;

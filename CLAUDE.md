@@ -45,7 +45,9 @@ crate. Set `DOCS_RS_MCP_LOG` (an `EnvFilter`, not `RUST_LOG`) for logs on stderr
   `get_source.rs` (crate source zip). The rest are pure queries over
   `rustdoc_types::Crate`; `get_item::find_item`/`resolve_item` resolve canonical
   _and_ re-export paths and `Type::member` paths, and `items.rs` holds shared
-  helpers.
+  helpers. `reexports.rs` has everything about items re-exported from other
+  crates: finding those `pub use`s, mapping paths between the crates, and
+  loading the other crates' docs (`follow` for one path, `search` for all).
 - **`client/paths.rs`**: which paths each item can be imported by, built once
   per loaded crate (`LoadedDocs::importable`) with trustfall queries against
   `trustfall-rustdoc-adapter`, the engine behind cargo-semver-checks. It

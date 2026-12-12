@@ -1,10 +1,11 @@
 use crate::{
+    client::reexports::ReexportSource,
     client::{
         get_docs::TargetResolution,
         get_item::{self, Verbosity},
     },
     context::Context,
-    tools::{DocsArgs, ReexportSource, query_following_reexports, render_response},
+    tools::{DocsArgs, query_following_reexports, render_response},
 };
 use rmcp::{ErrorData as McpError, model::CallToolResult, schemars};
 use serde::Serialize;

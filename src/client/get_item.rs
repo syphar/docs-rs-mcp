@@ -1,10 +1,11 @@
 use crate::{
     client::{
         get_docs::LoadedDocs,
-        items::{ExternalUse, best_path, external_use, type_impls},
+        items::{best_path, type_impls},
+        reexports::external_reexport,
         render,
     },
-    errors::{Error, GlobSource},
+    errors::Error,
     types::rustdoc_types::ItemKind,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -205,99 +206,6 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
             _ => Error::ItemNotFound(path.join("::")),
         }
     })
-}
-
-/// The `pub use`s from other crates in `module`, also those that an
-/// in-crate glob brings in: `leptos::prelude` has `pub use export_types::*;`
-/// and that private module has `pub use reactive_graph::signal::*;`.
-fn external_uses_in<'a>(
-    docs: &'a rustdoc_types::Crate,
-    module: &'a rustdoc_types::Module,
-) -> Vec<ExternalUse<'a>> {
-    let mut out = Vec::new();
-    let mut modules = vec![module];
-    // Globs can form cycles (`pub use super::*`).
-    let mut seen = Vec::new();
-    while let Some(module) = modules.pop() {
-        for item in module.items.iter().filter_map(|id| docs.index.get(id)) {
-            if let Some(ext) = external_use(docs, item) {
-                out.push(ext);
-            } else if let ItemEnum::Use(u) = &item.inner
-                && u.is_glob
-                && let Some(target) = u.id.filter(|id| !seen.contains(id))
-                && let Some(ItemEnum::Module(inner)) = docs.index.get(&target).map(|i| &i.inner)
-            {
-                seen.push(target);
-                modules.push(inner);
-            }
-        }
-    }
-    out
-}
-
-fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
-    let (name, parent) = path.split_last()?;
-    let module = resolve_items(docs, parent)
-        .into_iter()
-        .find_map(|(_, item)| match &item.inner {
-            ItemEnum::Module(m) => Some(m),
-            _ => None,
-        })?;
-    let external_uses = || {
-        external_uses_in(docs, module)
-            .into_iter()
-            .filter_map(|ext| {
-                let source = ext.source()?;
-                Some((ext, source))
-            })
-    };
-    let named = external_uses().find_map(|(ext, (source_crate, source_version))| {
-        if ext.import.is_glob || ext.import.name != *name {
-            return None;
-        }
-        let kind = clap::ValueEnum::to_possible_value(&ItemKind::from(ext.summary.kind))
-            .map(|v| v.get_name().to_string())
-            .unwrap_or_default();
-        Some(Error::ExternalReexport {
-            path: path.join("::"),
-            kind,
-            source_path: ext.source_path().to_string(),
-            source_crate,
-            source_version,
-        })
-    });
-    // `clap::Parser` comes from `pub use clap_builder::*`: which names that
-    // brings in is only known from the other crate's docs. A prelude can
-    // have several (`polars::prelude`), and any of them can have the name.
-    named.or_else(|| {
-        let globs: Vec<GlobSource> = external_uses()
-            .filter(|(ext, _)| ext.import.is_glob)
-            .map(|(ext, (source_crate, source_version))| GlobSource {
-                source_path: ext.source_path().to_string(),
-                source_crate,
-                source_version,
-            })
-            .collect();
-        (!globs.is_empty()).then(|| Error::ExternalGlob {
-            path: path.join("::"),
-            globs,
-        })
-    })
-}
-
-/// The other crate's item that `path` re-exports by name
-/// (`pub use tower_service::Service;` at `tower::Service`).
-pub(crate) fn external_target(docs: &LoadedDocs, path: &[&str]) -> Option<Id> {
-    let (name, parent) = path.split_last()?;
-    resolve_items(docs, parent)
-        .into_iter()
-        .find_map(|(_, item)| match &item.inner {
-            ItemEnum::Module(m) => external_uses_in(docs, m)
-                .into_iter()
-                .find(|ext| !ext.import.is_glob && ext.import.name == *name)
-                .map(|ext| ext.target),
-            _ => None,
-        })
 }
 
 pub(crate) fn resolve_item<'a>(
