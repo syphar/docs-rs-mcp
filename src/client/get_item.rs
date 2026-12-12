@@ -107,7 +107,7 @@ pub(crate) fn get_item(
         attrs: item
             .attrs
             .iter()
-            .filter(|attr| !is_cfg(attr))
+            .filter(|attr| !is_hidden(attr))
             .cloned()
             .collect(),
         docs: None,
@@ -133,14 +133,22 @@ pub(crate) fn get_item(
     Ok(record)
 }
 
-/// The cfg attributes, summed up in `ItemRecord::cfg`: `#[doc(cfg(...))]`,
-/// and rustc's record of `#[cfg]`s it already evaluated, which depending on
-/// the format is `#[attr = CfgTrace(...)]` or `#[<cfg>(...)]`.
-fn is_cfg(attr: &rustdoc_types::Attribute) -> bool {
+/// Attributes `attrs` leaves out: `#[doc(cfg(...))]`, summed up in
+/// `ItemRecord::cfg`, and rustc's internal forms, which depending on the
+/// format are `#[attr = Inline(Hint)]` or `#[<cfg>(...)]`: compiler records
+/// like `CfgTrace`, `LintCheck` or `OnUnimplemented`, which rustdoc's HTML
+/// doesn't show either. Also rustdoc's own settings for doctests and cfg
+/// display (`#[doc(test(...))]`, `#[doc(auto_cfg(...))]`).
+fn is_hidden(attr: &rustdoc_types::Attribute) -> bool {
+    const HIDDEN: &[&str] = &[
+        "#[doc(cfg(",
+        "#[doc(test(",
+        "#[doc(auto_cfg",
+        "#[<",
+        "#[attr = ",
+    ];
     matches!(attr, rustdoc_types::Attribute::Other(s)
-        if ["#[doc(cfg(", "#[<cfg", "#[attr = CfgTrace(", "#[attr = CfgAttrTrace("]
-            .iter()
-            .any(|prefix| s.starts_with(prefix)))
+        if HIDDEN.iter().any(|prefix| s.starts_with(prefix)))
 }
 
 /// `X` from `#[doc(cfg(X))]`; several are combined with `all(...)`.
@@ -488,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn cfg_attributes_become_the_cfg_field() {
+    fn cfg_attributes_become_the_cfg_field_and_internal_ones_go() {
         use rustdoc_types::Attribute::Other;
         let attrs = [
             Other("#[attr = CfgTrace([NameValue { name: \"feature\", span: x }])]".into()),
@@ -496,14 +504,24 @@ mod tests {
             Other("#[<cfg_attr_trace>(docsrs, doc(cfg(feature = \"process\")))]".into()),
             Other("#[doc(cfg(feature = \"process\"))]".into()),
             Other("#[doc(cfg(unix))]".into()),
-            Other("#[attr = TrackCaller]".into()),
+            Other("#[attr = CfgAttrTrace]".into()),
+            Other("#[attr = Inline(Hint)]".into()),
+            Other("#[doc(alias = \"uds\")]".into()),
+            Other("macro_export".into()),
+            Other("#[doc(test(no_crate_inject))]".into()),
         ];
         assert_eq!(
             doc_cfg(&attrs).as_deref(),
             Some("all(feature = \"process\", unix)")
         );
-        let kept: Vec<_> = attrs.iter().filter(|attr| !is_cfg(attr)).collect();
-        assert_eq!(kept, [&Other("#[attr = TrackCaller]".into())]);
+        let kept: Vec<_> = attrs.iter().filter(|attr| !is_hidden(attr)).collect();
+        assert_eq!(
+            kept,
+            [
+                &Other("#[doc(alias = \"uds\")]".into()),
+                &Other("macro_export".into())
+            ]
+        );
         assert_eq!(doc_cfg(&attrs[..1]), None);
     }
 
