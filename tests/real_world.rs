@@ -62,6 +62,9 @@ async fn run(args: &[&str]) -> String {
     &["pub mod prelude;"], &[]; "module")]
 #[test_case(&["search-items", "anyhow", "1.0.100", "--query", "context"],
     &[r#""path":"anyhow::Context::context""#], &["core::option::Option::context"]; "no members of foreign types")]
+// crates without modules
+#[test_case(&["crate-overview", "defer", "0.2.1"],
+    &[r#""root_items":[{"#, r#""kind":"macro","name":"defer""#], &[]; "root items of a crate without modules")]
 // big crates
 #[test_case(&["search-items", "bevy", "0.20.1", "--query", "Query", "--limit", "1"],
     &[r#""path":"bevy::ecs::system::Query""#], &[]; "bevy search through nested re-exports")]

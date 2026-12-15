@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `crate_overview` lists the crate root's functions, macros, structs and other
+  non-module items, so crates without modules no longer look empty.
+
 ## [0.1.0-alpha.8] - 2026-12-12
 
 ### Added

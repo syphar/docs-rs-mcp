@@ -29,6 +29,12 @@ struct CrateOverviewResult {
     default_features: Vec<Feature>,
     direct_dependencies: Vec<Dependency>,
     public_modules: Vec<list_module::Entry>,
+    /// Non-module items at the crate root, first [`ROOT_ITEMS`] only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    root_items: Vec<list_module::Entry>,
+    /// Set when `root_items` was cut to [`ROOT_ITEMS`]; call `list_module`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    root_items_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     readme: Option<readme::Readme>,
     /// Set when `readme.content` was cut to [`README_CHARS`].
@@ -37,6 +43,7 @@ struct CrateOverviewResult {
 }
 
 const README_CHARS: usize = 4_000;
+const ROOT_ITEMS: usize = 50;
 
 #[tracing::instrument(
     name = "tool.crate_overview",
@@ -77,7 +84,12 @@ pub(crate) async fn handle(
         Err(Error::MissingSourceFile(_)) => None,
         Err(error) => return Err(error.into()),
     };
-    let listing = list_module::list_module(&docs, None)?;
+    let (public_modules, mut root_items): (Vec<_>, Vec<_>) = list_module::list_module(&docs, None)?
+        .entries
+        .into_iter()
+        .partition(|entry| entry.kind == crate::types::rustdoc_types::ItemKind::Module);
+    let root_items_truncated = root_items.len() > ROOT_ITEMS;
+    root_items.truncate(ROOT_ITEMS);
 
     render_response(CrateOverviewResult {
         target: docs.target_resolution(),
@@ -92,11 +104,9 @@ pub(crate) async fn handle(
                 dependency.kind == DependencyKind::Normal && dependency.target.is_none()
             })
             .collect(),
-        public_modules: listing
-            .entries
-            .into_iter()
-            .filter(|entry| entry.kind == crate::types::rustdoc_types::ItemKind::Module)
-            .collect(),
+        public_modules,
+        root_items,
+        root_items_truncated,
         readme,
         readme_truncated,
     })
