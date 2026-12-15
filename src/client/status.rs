@@ -9,15 +9,29 @@ pub(crate) struct Status {
     pub(crate) version: semver::Version,
 }
 
+/// docs.rs redirects `*` and `=1.2.3` to `latest` and `1.2.3`, which costs a
+/// second round trip (~200ms); ask for those directly.
+fn url_segment(req: &semver::VersionReq) -> String {
+    let req = req.to_string();
+    if req == "*" {
+        return "latest".into();
+    }
+    match req.strip_prefix('=') {
+        Some(version) if semver::Version::parse(version).is_ok() => version.into(),
+        _ => req,
+    }
+}
+
 pub(crate) async fn get_docs_status(
     context: &Context,
     krate: &str,
     req_version: impl Into<&semver::VersionReq>,
 ) -> Result<Status, Error> {
     let req_version = req_version.into();
+    let segment = url_segment(req_version);
     let url = context
         .docs_rs_server
-        .join(&format!("/crate/{krate}/{req_version}/status.json"))
+        .join(&format!("/crate/{krate}/{segment}/status.json"))
         .context("can't build status url")?;
 
     let response = CLIENT.get(url.clone()).send().await?;
@@ -66,6 +80,16 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn skips_docs_rs_redirects() {
+        let segment = |req: &str| url_segment(&semver::VersionReq::parse(req).unwrap());
+        assert_eq!(segment("*"), "latest");
+        assert_eq!(segment("=1.2.3"), "1.2.3");
+        assert_eq!(segment("=1.2.3-beta.1"), "1.2.3-beta.1");
+        assert_eq!(segment("^1.2"), "^1.2");
+        assert_eq!(segment("=1.2"), "=1.2");
     }
 
     #[tokio::test]

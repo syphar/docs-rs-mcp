@@ -237,7 +237,7 @@ mod tests {
         let mut env = test_env().await?;
         let _mock = env
             .server
-            .mock("GET", "/crate/missing/*/status.json")
+            .mock("GET", "/crate/missing/latest/status.json")
             .with_status(404)
             .create();
         let mut context = Context::new(env.context().config().clone()).await?;

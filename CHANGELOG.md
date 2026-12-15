@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `resolve_version` makes one request to docs.rs instead of two for `latest`
+  and exact versions, about 200 ms faster.
 - `crate_overview` lists the crate root's functions, macros, structs and other
   non-module items, so crates without modules no longer look empty.
 

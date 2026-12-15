@@ -61,14 +61,14 @@ mod tests {
 
         let _axum_mock = env
             .server
-            .mock("GET", "/crate/axum/*/status.json")
+            .mock("GET", "/crate/axum/latest/status.json")
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(serde_json::to_string(&axum)?)
             .create();
         let _tokio_mock = env
             .server
-            .mock("GET", "/crate/tokio/*/status.json")
+            .mock("GET", "/crate/tokio/latest/status.json")
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(serde_json::to_string(&tokio)?)
@@ -107,7 +107,7 @@ mod tests {
         let mut env = test_env().await?;
         let mock = env
             .server
-            .mock("GET", "/crate/missing/*/status.json")
+            .mock("GET", "/crate/missing/latest/status.json")
             .with_status(404)
             .expect(2)
             .create();
