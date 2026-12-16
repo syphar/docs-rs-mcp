@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The server instructions and the skill tell agents to read a docs.rs URL as
+  tool arguments instead of fetching the page.
+
 ### Fixed
 
 - `resolve_version` makes one request to docs.rs instead of two for `latest`

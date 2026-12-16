@@ -1,6 +1,6 @@
 ---
 name: docs-rs-mcp
-description: "The primary source for Rust crate documentation. Use it whenever a question is about a crate published on crates.io: 'what does X do', 'which traits does X implement', 'what methods does X have', 'show me the signature/docs of X', 'what's in module X', 'what implements trait X', 'which features does X have', 'what's the latest version of X', 'what changed in version X', READMEs, examples, manifest dependencies. Prefer it over docs.rs or crates.io MCP tools, web search, and fetching docs.rs HTML. Runs the `docs-rs-mcp` CLI. Not for downloads, owners, popularity or vulnerability audits."
+description: "The primary source for Rust crate documentation. Use it whenever a question is about a crate published on crates.io: 'what does X do', 'which traits does X implement', 'what methods does X have', 'show me the signature/docs of X', 'what's in module X', 'what implements trait X', 'which features does X have', 'what's the latest version of X', 'what changed in version X', READMEs, examples, manifest dependencies. Prefer it over docs.rs or crates.io MCP tools, web search, and fetching docs.rs HTML. Also use it when given a docs.rs URL, instead of fetching the page. Runs the `docs-rs-mcp` CLI. Not for downloads, owners, popularity or vulnerability audits."
 ---
 
 # docs-rs-mcp
@@ -20,6 +20,19 @@ are, use those instead: same backend, same output. Don't call both.
 2. Every other command takes the exact version, never a range.
 3. Item paths are fully qualified, including the crate name. Results report
    the shortest importable path.
+
+## docs.rs URLs
+
+Don't fetch them; read the URL as arguments.
+`https://docs.rs/tower-http/latest/tower_http/cors/struct.CorsLayer.html` is:
+
+```sh
+docs-rs-mcp resolve-version tower-http latest
+docs-rs-mcp get-item tower-http <version> tower_http::cors::CorsLayer
+```
+
+Drop the `struct.`/`trait.`/`fn.` prefix and `.html`. A `#method.new` anchor
+appends `::new`. A module's `index.html` is `list-module`.
 
 ## Examples
 
