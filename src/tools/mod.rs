@@ -182,7 +182,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err.to_string(), "item not found: axum::body::Bytes::nope");
+        assert!(
+            err.to_string()
+                .starts_with("item not found: axum::body::Bytes::nope"),
+            "{err}"
+        );
 
         // A crate name from the JSON that would leave the cache dir.
         assert!(

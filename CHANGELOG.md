@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `list_methods` leaves out the doc summaries unless `verbosity` is `full`:
   they were about 40% of a long listing, and big types overflowed the client's
   output limit.
+- A path that isn't found names items of the same name under other paths
+  (`crate::page::Keyboard` for `crate::Keyboard`), or points to `search_items`.
 - The server instructions and the skill tell agents to read a docs.rs URL as
   tool arguments instead of fetching the page.
 

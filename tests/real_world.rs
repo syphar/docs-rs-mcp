@@ -67,6 +67,9 @@ async fn run(args: &[&str]) -> String {
     &[r#""name":"lock""#], &[r#""summary""#, r#""name":"new""#]; "methods by name, without summaries")]
 #[test_case(&["list-methods", "tokio", "1.54.1", "tokio::sync::Mutex", "--query", "lock", "--verbosity", "full"],
     &[r#""name":"lock""#, r#""summary""#], &[]; "methods with summaries")]
+// a path that exists under another path
+#[test_case(&["list-methods", "ferridriver", "0.9.0", "ferridriver::Keyboard"],
+    &["did you mean ferridriver::page::Keyboard"], &[]; "same name under another path")]
 // crates without modules
 #[test_case(&["crate-overview", "defer", "0.2.1"],
     &[r#""root_items":[{"#, r#""kind":"macro","name":"defer""#], &[]; "root items of a crate without modules")]

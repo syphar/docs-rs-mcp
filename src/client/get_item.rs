@@ -203,9 +203,34 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
                     path.join("::")
                 ))
             }
-            _ => Error::ItemNotFound(path.join("::")),
+            _ => {
+                let asked = path.join("::");
+                let suggestions = same_name(docs, path.last().copied().unwrap_or_default());
+                Error::ItemNotFound(if suggestions.is_empty() {
+                    format!("{asked}; search_items finds an item's path by name")
+                } else {
+                    format!(
+                        "{asked}; did you mean {}? search_items finds more",
+                        suggestions.join(", ")
+                    )
+                })
+            }
         }
     })
+}
+
+/// Up to three paths of items called `name` (any case): the type that lives
+/// in `crate::page` when `crate::Keyboard` was asked for.
+fn same_name(docs: &LoadedDocs, name: &str) -> Vec<String> {
+    let mut matches = crate::client::search_items::search(docs, Some(name), None);
+    matches.retain(|found| found.name.eq_ignore_ascii_case(name));
+    crate::client::search_items::sort_matches(Some(name), &mut matches);
+    matches.dedup_by(|a, b| a.path == b.path);
+    matches
+        .into_iter()
+        .take(3)
+        .map(|found| found.path)
+        .collect()
 }
 
 pub(crate) fn resolve_item<'a>(
@@ -381,9 +406,19 @@ mod tests {
                 .contains("paths start with the crate name (axum::...)"),
             "{err}"
         );
-        // With the crate name, a missing item gets no hint.
+        // With the crate name, a missing item points to `search_items`.
         let err = get_item(&docs, &["axum", "Nope"], Verbosity::Signature).unwrap_err();
-        assert_eq!(err.to_string(), "item not found: axum::Nope");
+        assert_eq!(
+            err.to_string(),
+            "item not found: axum::Nope; search_items finds an item's path by name"
+        );
+        // An item that exists under another path is named.
+        let err = get_item(&docs, &["axum", "Route"], Verbosity::Signature).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("did you mean axum::routing::Route"),
+            "{err}"
+        );
         Ok(())
     }
 
