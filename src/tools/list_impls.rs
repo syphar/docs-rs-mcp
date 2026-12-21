@@ -14,6 +14,7 @@ pub(crate) struct ListImplsArgs {
     pub(crate) docs: DocsArgs,
     /// Fully-qualified path of the type whose impls to list, including the
     /// crate name (e.g. `"axum::routing::Router"` or `"axum::Router"`).
+    #[serde(alias = "path")]
     pub(crate) type_path: String,
 }
 

@@ -62,6 +62,11 @@ async fn run(args: &[&str]) -> String {
     &["pub mod prelude;"], &[]; "module")]
 #[test_case(&["search-items", "anyhow", "1.0.100", "--query", "context"],
     &[r#""path":"anyhow::Context::context""#], &["core::option::Option::context"]; "no members of foreign types")]
+// list_methods
+#[test_case(&["list-methods", "tokio", "1.54.1", "tokio::sync::Mutex", "--query", "LOCK"],
+    &[r#""name":"lock""#], &[r#""summary""#, r#""name":"new""#]; "methods by name, without summaries")]
+#[test_case(&["list-methods", "tokio", "1.54.1", "tokio::sync::Mutex", "--query", "lock", "--verbosity", "full"],
+    &[r#""name":"lock""#, r#""summary""#], &[]; "methods with summaries")]
 // crates without modules
 #[test_case(&["crate-overview", "defer", "0.2.1"],
     &[r#""root_items":[{"#, r#""kind":"macro","name":"defer""#], &[]; "root items of a crate without modules")]

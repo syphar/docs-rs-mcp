@@ -16,6 +16,7 @@ pub(crate) struct ListImplementorsArgs {
     /// the crate name (e.g. `"axum::handler::Handler"`). The trait must live
     /// *in this crate* — rustdoc JSON only knows about impls visible in the
     /// crate being queried.
+    #[serde(alias = "path")]
     pub(crate) trait_path: String,
 }
 

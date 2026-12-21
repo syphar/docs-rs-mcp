@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `list_methods` takes `query` to keep methods by name.
+- `list_methods`, `list_impls` and `list_implementors` accept `path` for the
+  type or trait path, as `get_item` and `list_module` name it.
+
 ### Changed
 
+- `list_methods` leaves out the doc summaries unless `verbosity` is `full`:
+  they were about 40% of a long listing, and big types overflowed the client's
+  output limit.
 - The server instructions and the skill tell agents to read a docs.rs URL as
   tool arguments instead of fetching the page.
 
