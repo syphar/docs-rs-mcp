@@ -415,8 +415,8 @@ pub(crate) async fn follow<T>(
     let asked = path;
     let mut path = path.to_string();
     let mut source = None;
-    // Where to look next: `(crate, version, path there)`, last first.
-    let mut pending: Vec<(String, Option<String>, String)> = Vec::new();
+    // Where to look next, last first.
+    let mut pending: Vec<Lead> = Vec::new();
     // Already tried; dependencies have no cycles, but malformed docs could
     // point back.
     let mut visited = Vec::new();
@@ -440,37 +440,10 @@ pub(crate) async fn follow<T>(
                 });
             }
             Err(err) => {
-                // `(start of path, what it is in the other crate, crate, version)`
-                let leads: Vec<(&str, &str, &str, &Option<String>)> = match &err {
-                    Error::ExternalReexport {
-                        path,
-                        source_path,
-                        source_crate,
-                        source_version,
-                        ..
-                    } => vec![(path, source_path, source_crate, source_version)],
-                    // The glob's module path, without the name looked up in it.
-                    Error::ExternalGlob { path, globs } => globs
-                        .iter()
-                        .map(|glob| {
-                            (
-                                path.rsplit_once("::").map_or("", |(module, _)| module),
-                                glob.source_path.as_str(),
-                                glob.source_crate.as_str(),
-                                &glob.source_version,
-                            )
-                        })
-                        .collect(),
-                    _ => return Err(err),
+                let Some(leads) = leads(&err, &path) else {
+                    return Err(err);
                 };
-                let next: Vec<_> = leads
-                    .into_iter()
-                    .filter_map(|(replaced, source_path, krate, version)| {
-                        let next_path = rebase(&path, replaced, source_path)?;
-                        Some((krate.to_string(), version.clone(), next_path))
-                    })
-                    .collect();
-                pending.extend(next.into_iter().rev());
+                pending.extend(leads.into_iter().rev());
                 pointer.get_or_insert(err);
             }
         }
@@ -502,6 +475,49 @@ pub(crate) async fn follow<T>(
             path = next_path;
             break;
         }
+    }
+}
+
+/// A crate to continue a lookup in: `(crate, version, path there)`.
+type Lead = (String, Option<String>, String);
+
+/// Where `err` says `path` continues, in the order to try. `None` when it
+/// doesn't point to other crates.
+fn leads(err: &Error, path: &str) -> Option<Vec<Lead>> {
+    let lead = |replaced: &str, source_path: &str, krate: &str, version: &Option<String>| {
+        let next_path = rebase(path, replaced, source_path)?;
+        Some((krate.to_string(), version.clone(), next_path))
+    };
+    match err {
+        Error::ExternalReexport {
+            path: replaced,
+            source_path,
+            source_crate,
+            source_version,
+            ..
+        } => Some(
+            lead(replaced, source_path, source_crate, source_version)
+                .into_iter()
+                .collect(),
+        ),
+        Error::ExternalGlob { path, globs } => {
+            // The glob's module path, without the name looked up in it.
+            let module = path.rsplit_once("::").map_or("", |(module, _)| module);
+            Some(
+                globs
+                    .iter()
+                    .filter_map(|glob| {
+                        lead(
+                            module,
+                            &glob.source_path,
+                            &glob.source_crate,
+                            &glob.source_version,
+                        )
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
     }
 }
 

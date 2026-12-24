@@ -7,7 +7,7 @@
 //! for which we only know where a `pub use` sits.
 
 use crate::client::items::resolve_through_uses;
-use rustdoc_types::{Crate, Id, ItemEnum, Type, Visibility};
+use rustdoc_types::{Crate, Id, ItemEnum, Module, Type, Visibility};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -70,6 +70,16 @@ pub(crate) struct ImportablePaths {
 impl ImportablePaths {
     pub(crate) fn new(docs: &Crate) -> Self {
         let mut out = Self::default();
+        out.add_trustfall_paths(docs);
+        out.add_prefixes(docs);
+        out.add_unmodelled(docs);
+        out.sort_and_index(docs);
+        out.members = out.member_paths(docs);
+        out
+    }
+
+    /// What the adapter knows: import paths and sealed traits.
+    fn add_trustfall_paths(&mut self, docs: &Crate) {
         let index = PackageIndex::from_crate(docs);
         let adapter = RustdocAdapter::new(&index, None);
         for row in query(&adapter, PATHS) {
@@ -80,29 +90,26 @@ impl ImportablePaths {
             };
             let path = path.join("::");
             if row["deprecated"].as_bool() == Some(true) {
-                out.deprecated.insert(path.clone());
+                self.deprecated.insert(path.clone());
             }
-            out.by_id.entry(id).or_default().push(path);
+            self.by_id.entry(id).or_default().push(path);
         }
-        out.sealed_traits = query(&adapter, TRAITS)
+        self.sealed_traits = query(&adapter, TRAITS)
             .filter(|row| row["unconditionally_sealed"].as_bool() == Some(true))
             .filter_map(|row| row_id(&row))
             .collect();
+    }
 
-        let modules = || {
-            docs.index.values().filter_map(|item| match &item.inner {
-                ItemEnum::Module(m) => Some((item.id, m)),
-                _ => None,
-            })
-        };
-        for (module_id, m) in modules() {
+    /// Fills `parents` and `prefixes`; needs the modules' own paths.
+    fn add_prefixes(&mut self, docs: &Crate) {
+        for (module_id, m) in modules(docs) {
             for child in &m.items {
-                out.parents.insert(*child, module_id);
+                self.parents.insert(*child, module_id);
             }
         }
         // Modules that glob-import a module, keyed by the imported module.
         let mut globbed_into: HashMap<Id, Vec<Id>> = HashMap::new();
-        for (module_id, m) in modules() {
+        for (module_id, m) in modules(docs) {
             for child in m.items.iter().filter_map(|id| docs.index.get(id)) {
                 if let ItemEnum::Use(u) = &child.inner
                     && u.is_glob
@@ -112,17 +119,21 @@ impl ImportablePaths {
                 }
             }
         }
-        for (module_id, _) in modules() {
+        for (module_id, _) in modules(docs) {
             let mut prefixes = Vec::new();
-            out.collect_prefixes(module_id, &globbed_into, &mut HashSet::new(), &mut prefixes);
+            self.collect_prefixes(module_id, &globbed_into, &mut HashSet::new(), &mut prefixes);
             prefixes.sort();
             prefixes.dedup();
-            out.prefixes.insert(module_id, prefixes);
+            self.prefixes.insert(module_id, prefixes);
         }
+    }
 
+    /// Paths of what the adapter leaves out: kinds its schema lacks, and
+    /// items re-exported by name from other crates. Needs `prefixes`.
+    fn add_unmodelled(&mut self, docs: &Crate) {
         // shortcut: glob shadowing is ignored for the kinds trustfall doesn't
         // model, drop this once its schema has type aliases.
-        for (module_id, m) in modules() {
+        for (module_id, m) in modules(docs) {
             for child in m.items.iter().filter_map(|id| docs.index.get(id)) {
                 let (name, target) = match &child.inner {
                     // `pub use other_crate::Item;`: the adapter only sees this
@@ -134,8 +145,8 @@ impl ImportablePaths {
                             && child.visibility == Visibility::Public
                             && u.id.is_some_and(|id| !docs.index.contains_key(&id)) =>
                     {
-                        for prefix in &out.prefixes[&module_id] {
-                            out.by_id
+                        for prefix in &self.prefixes[&module_id] {
+                            self.by_id
                                 .entry(u.id.unwrap())
                                 .or_default()
                                 .push(format!("{prefix}::{}", u.name));
@@ -157,16 +168,19 @@ impl ImportablePaths {
                 if child.visibility != Visibility::Public || !unmodelled(&target.inner) {
                     continue;
                 }
-                for prefix in &out.prefixes[&module_id] {
-                    out.by_id
+                for prefix in &self.prefixes[&module_id] {
+                    self.by_id
                         .entry(target.id)
                         .or_default()
                         .push(format!("{prefix}::{name}"));
                 }
             }
         }
+    }
 
-        for (id, paths) in &mut out.by_id {
+    /// Sorts `by_id` and builds `by_path` from it.
+    fn sort_and_index(&mut self, docs: &Crate) {
+        for (id, paths) in &mut self.by_id {
             paths.sort_by(|a, b| {
                 a.matches("::")
                     .count()
@@ -175,7 +189,7 @@ impl ImportablePaths {
             });
             paths.dedup();
             for path in paths.iter() {
-                out.by_path.entry(path.clone()).or_default().push(*id);
+                self.by_path.entry(path.clone()).or_default().push(*id);
             }
         }
         let is_module = |id: &Id| {
@@ -184,11 +198,9 @@ impl ImportablePaths {
                 Some(ItemEnum::Module(_))
             )
         };
-        for ids in out.by_path.values_mut() {
+        for ids in self.by_path.values_mut() {
             ids.sort_by_key(|id| (is_module(id), *id));
         }
-        out.members = out.member_paths(docs);
-        out
     }
 
     fn member_paths(&self, docs: &Crate) -> HashMap<Id, Option<String>> {
@@ -281,6 +293,13 @@ impl ImportablePaths {
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
+}
+
+fn modules(docs: &Crate) -> impl Iterator<Item = (Id, &Module)> {
+    docs.index.values().filter_map(|item| match &item.inner {
+        ItemEnum::Module(m) => Some((item.id, m)),
+        _ => None,
+    })
 }
 
 /// Item kinds that can be imported but aren't in trustfall's schema.
