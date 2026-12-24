@@ -115,6 +115,11 @@ async fn run(args: &[&str]) -> String {
 // rustdoc's JSON has the `pub use`, but not the struct
 #[test_case(&["get-item", "tokio", "1.54.1", "tokio::net::UnixDatagram"],
     &["error: tokio::net::UnixDatagram exists"], &["item not found"]; "item missing from the rustdoc json")]
+// `#[doc(hidden)] pub use` in the preludes: not in rustdoc's JSON at all
+#[test_case(&["get-item", "bevy", "0.20.1", "bevy::prelude::Component"],
+    &["error: item not found: bevy::prelude::Component; did you mean bevy::ecs::component::Component", "#[doc(hidden)]"], &[]; "hidden prelude item names its real path")]
+#[test_case(&["get-item", "bevy", "0.20.1", "bevy::prelude::Commands::spawn"],
+    &["did you mean bevy::ecs::system::Commands::spawn"], &[]; "hidden prelude member names its real path")]
 // big listings, attributes, typos
 #[test_case(&["list-module", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::types"],
     &[r#""total_entries":1589"#], &[]; "module listing is limited")]

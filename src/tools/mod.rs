@@ -211,6 +211,35 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn not_found_behind_a_reexport_suggests_the_real_path() -> anyhow::Result<()> {
+        let mut env = test_env().await?;
+        let _mocks = mock_docs(
+            &mut env,
+            &[
+                ("axum", "0.8.9", "axum_0.8.9.json.zst"),
+                ("axum-core", "0.5.6", "axum-core_0.5.6.json.zst"),
+            ],
+        )?;
+        let args: DocsArgs =
+            serde_json::from_value(serde_json::json!({"krate": "axum", "version": "0.8.9"}))?;
+        // `axum::extract::rejection` globs axum-core, which has no such item there.
+        let err = query_following_reexports(
+            env.context(),
+            &args,
+            "axum::extract::rejection::FromRequest",
+            |docs, path| get_item::get_item(docs, path, get_item::Verbosity::Signature),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("did you mean axum::extract::FromRequest"),
+            "{err}"
+        );
+        Ok(())
+    }
+
     /// axum re-exports much of its API from axum-core: `pub use
     /// axum_core::extract::rejection::*;` and traits like `FromRequestParts`.
     #[tokio::test]

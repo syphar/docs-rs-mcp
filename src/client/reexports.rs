@@ -6,7 +6,7 @@
 use crate::{
     client::{
         get_docs::{LoadedDocs, get_docs},
-        get_item::resolve_items,
+        get_item::{resolve_items, unknown_path},
         search_items::{self, Match},
     },
     context::Context,
@@ -413,6 +413,7 @@ pub(crate) async fn follow<T>(
     query: impl Fn(&LoadedDocs, &[&str]) -> Result<T, Error>,
 ) -> Result<(Arc<LoadedDocs>, T, Option<ReexportSource>), Error> {
     let asked = path;
+    let asked_docs = docs.clone();
     let mut path = path.to_string();
     let mut source = None;
     // Where to look next, last first.
@@ -452,7 +453,12 @@ pub(crate) async fn follow<T>(
             let Some(lead) = pending.pop() else {
                 return Err(match pointer {
                     Some(err) if source.is_none() || failed_to_load => err,
-                    _ => Error::ItemNotFound(asked.to_string()),
+                    _ => {
+                        let name = asked.rsplit("::").next();
+                        let mut matches = search_items::search(&asked_docs, name, None);
+                        matches.extend(search(context, target, &asked_docs, name, None).await.0);
+                        unknown_path(asked, matches)
+                    }
                 });
             };
             if visited.contains(&lead) || visited.len() >= MAX_CRATES {

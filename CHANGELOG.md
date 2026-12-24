@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pub use crate::future;`.
 - An item that docs.rs's rustdoc JSON lacks although the crate re-exports it
   (`tokio::net::UnixDatagram`) gets an error saying so, not "item not found".
+- A path that isn't found behind re-exports from other crates names items of the
+  same name, too: `bevy::ecs::component::Component` for
+  `bevy::prelude::Component`, which rustdoc's JSON leaves out because the
+  prelude's re-exports are `#[doc(hidden)]`.
 
 ## [0.1.0-alpha.8] - 2026-12-12
 

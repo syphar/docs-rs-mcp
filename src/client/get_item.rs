@@ -4,6 +4,7 @@ use crate::{
         items::{best_path, type_impls},
         reexports::external_reexport,
         render,
+        search_items::{self, Match},
     },
     errors::Error,
     types::rustdoc_types::ItemKind,
@@ -208,16 +209,11 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
                 ))
             }
             _ => {
-                let asked = path.join("::");
-                let suggestions = same_name(docs, path.last().copied().unwrap_or_default());
-                Error::ItemNotFound(if suggestions.is_empty() {
-                    format!("{asked}; search_items finds an item's path by name")
-                } else {
-                    format!(
-                        "{asked}; did you mean {}? search_items finds more",
-                        suggestions.join(", ")
-                    )
-                })
+                let name = path.last().copied().unwrap_or_default();
+                unknown_path(
+                    &path.join("::"),
+                    search_items::search(docs, Some(name), None),
+                )
             }
         }
     })
@@ -251,18 +247,32 @@ fn missing_from_json(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
         })
 }
 
-/// Up to three paths of items called `name` (any case): the type that lives
-/// in `crate::page` when `crate::Keyboard` was asked for.
-fn same_name(docs: &LoadedDocs, name: &str) -> Vec<String> {
-    let mut matches = crate::client::search_items::search(docs, Some(name), None);
+/// The error for a path nothing is found at, naming up to three of the
+/// `matches` with the same name (any case): the type that lives in
+/// `crate::page` when `crate::Keyboard` was asked for.
+pub(crate) fn unknown_path(asked: &str, mut matches: Vec<Match>) -> Error {
+    let mut segments = asked.rsplit("::");
+    let name = segments.next().unwrap_or_default();
+    let parent = segments.next();
     matches.retain(|found| found.name.eq_ignore_ascii_case(name));
-    crate::client::search_items::sort_matches(Some(name), &mut matches);
+    search_items::sort_matches(Some(name), &mut matches);
     matches.dedup_by(|a, b| a.path == b.path);
-    matches
+    // The same case first, then `Commands::spawn` before other types' `spawn`.
+    matches.sort_by_key(|found| (found.name != name, found.path.rsplit("::").nth(1) != parent));
+    let suggestions: Vec<_> = matches
         .into_iter()
         .take(3)
         .map(|found| found.path)
-        .collect()
+        .collect();
+    Error::ItemNotFound(if suggestions.is_empty() {
+        format!("{asked}; search_items finds an item's path by name")
+    } else {
+        format!(
+            "{asked}; did you mean {}? search_items finds more. rustdoc's JSON leaves out \
+             `#[doc(hidden)]` re-exports, as in some preludes, so the path can still be valid",
+            suggestions.join(", ")
+        )
+    })
 }
 
 pub(crate) fn resolve_item<'a>(
