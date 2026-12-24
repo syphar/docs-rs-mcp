@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Items of another crate's module that is re-exported a second time inside the
   crate are found: `futures::prelude::future::AbortHandle`, through
   `pub use crate::future;`.
+- An item that docs.rs's rustdoc JSON lacks although the crate re-exports it
+  (`tokio::net::UnixDatagram`) gets an error saying so, not "item not found".
 
 ## [0.1.0-alpha.8] - 2026-12-12
 

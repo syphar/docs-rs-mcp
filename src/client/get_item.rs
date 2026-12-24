@@ -189,7 +189,11 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
         .rev()
         .find(|&len| resolve_item(docs, &path[..len]).is_some())
         .unwrap_or(0);
-    external_reexport(docs, &path[..=resolved]).unwrap_or_else(|| {
+    let unresolved = &path[..=resolved];
+    if let Some(err) = missing_from_json(docs, unresolved) {
+        return err;
+    }
+    external_reexport(docs, unresolved).unwrap_or_else(|| {
         let krate = docs
             .index
             .get(&docs.root)
@@ -217,6 +221,34 @@ pub(crate) fn not_found(docs: &LoadedDocs, path: &[&str]) -> Error {
             }
         }
     })
+}
+
+/// The error for a `pub use` whose target rustdoc left out of the JSON
+/// altogether (`tokio::net::UnixDatagram`): the path is right.
+fn missing_from_json(docs: &LoadedDocs, path: &[&str]) -> Option<Error> {
+    let (name, parent) = path.split_last()?;
+    resolve_items(docs, parent)
+        .into_iter()
+        .filter_map(|(_, item)| match &item.inner {
+            ItemEnum::Module(m) => Some(m),
+            _ => None,
+        })
+        .flat_map(|m| &m.items)
+        .find_map(|id| match &docs.index.get(id)?.inner {
+            ItemEnum::Use(u)
+                if !u.is_glob
+                    && u.name == *name
+                    && u.id.is_some_and(|id| {
+                        !docs.index.contains_key(&id) && !docs.paths.contains_key(&id)
+                    }) =>
+            {
+                Some(Error::MissingFromRustdocJson {
+                    path: path.join("::"),
+                    source_path: u.source.clone(),
+                })
+            }
+            _ => None,
+        })
 }
 
 /// Up to three paths of items called `name` (any case): the type that lives
@@ -393,7 +425,10 @@ fn is_rust_info_string(info: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::docs_fixture;
+    use crate::{
+        client::get_docs::parse_rustdoc_json,
+        test_utils::{docs_fixture, fixture},
+    };
     use anyhow::Result;
     use test_case::test_case;
 
@@ -503,6 +538,31 @@ mod tests {
         // further up.
         let err = find_item(&docs, &["axum", "Nope", "x"]).unwrap_err();
         assert!(matches!(err, Error::ItemNotFound(_)), "{err:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn items_missing_from_the_json_are_not_called_unknown() -> Result<()> {
+        // rustdoc leaves `tokio::net::UnixDatagram` out, but not its `pub use`.
+        let mut docs = parse_rustdoc_json(fixture("axum_0.8.9.json.zst")?).await?;
+        let router = docs
+            .index
+            .values()
+            .find_map(|item| match &item.inner {
+                ItemEnum::Use(u) if u.name == "Router" => u.id,
+                _ => None,
+            })
+            .expect("pub use of Router");
+        docs.index.remove(&router);
+        docs.paths.remove(&router);
+        let docs = LoadedDocs::new(docs, None, None, false).await?;
+        for path in [&["axum", "Router"][..], &["axum", "Router", "new"]] {
+            let err = find_item(&docs, path).unwrap_err().to_string();
+            assert!(
+                err.starts_with("axum::Router exists") && err.contains("rustdoc JSON"),
+                "{err}"
+            );
+        }
         Ok(())
     }
 

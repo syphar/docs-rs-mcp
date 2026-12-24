@@ -83,6 +83,12 @@ pub(crate) enum Error {
     ItemNotFound(String),
 
     #[error(
+        "{path} exists (`pub use {source_path}`), but docs.rs's rustdoc JSON for this \
+         crate lacks the item itself; read the crate's source instead"
+    )]
+    MissingFromRustdocJson { path: String, source_path: String },
+
+    #[error(
         "{0} is a trait, not a type; get_item shows its methods, list_implementors \
          the types that implement it"
     )]

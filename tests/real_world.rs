@@ -112,6 +112,9 @@ async fn run(args: &[&str]) -> String {
     &["pub struct AbortHandle", r#""source_crate":"futures-util""#], &[]; "module re-exported again inside the crate")]
 #[test_case(&["search-items", "futures", "0.3.31", "--query", "AbortHandle", "--kind", "struct"],
     &[r#""path":"futures::prelude::future::AbortHandle""#], &[]; "search through a module re-exported again")]
+// rustdoc's JSON has the `pub use`, but not the struct
+#[test_case(&["get-item", "tokio", "1.54.1", "tokio::net::UnixDatagram"],
+    &["error: tokio::net::UnixDatagram exists"], &["item not found"]; "item missing from the rustdoc json")]
 // big listings, attributes, typos
 #[test_case(&["list-module", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::types"],
     &[r#""total_entries":1589"#], &[]; "module listing is limited")]
