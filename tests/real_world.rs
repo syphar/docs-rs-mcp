@@ -108,6 +108,10 @@ async fn run(args: &[&str]) -> String {
     &["error: polars::prelude::LazyFrame is not in these docs", "crate polars-lazy 0.55.2"], &[]; "glob into a crate without docs")]
 #[test_case(&["get-item", "leptos", "0.8.23", "leptos::prelude::signal", "--verbosity", "signature"],
     &["fn signal<T: Send + Sync + 'static>(value: T)", r#""source_crate":"reactive_graph""#], &[]; "external glob behind an in-crate glob")]
+#[test_case(&["get-item", "futures", "0.3.31", "futures::prelude::future::AbortHandle", "--verbosity", "signature"],
+    &["pub struct AbortHandle", r#""source_crate":"futures-util""#], &[]; "module re-exported again inside the crate")]
+#[test_case(&["search-items", "futures", "0.3.31", "--query", "AbortHandle", "--kind", "struct"],
+    &[r#""path":"futures::prelude::future::AbortHandle""#], &[]; "search through a module re-exported again")]
 // big listings, attributes, typos
 #[test_case(&["list-module", "aws-sdk-ec2", "1.289.0", "aws_sdk_ec2::types"],
     &[r#""total_entries":1589"#], &[]; "module listing is limited")]

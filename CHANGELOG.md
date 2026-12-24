@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and exact versions, about 200 ms faster.
 - `crate_overview` lists the crate root's functions, macros, structs and other
   non-module items, so crates without modules no longer look empty.
+- Items of another crate's module that is re-exported a second time inside the
+  crate are found: `futures::prelude::future::AbortHandle`, through
+  `pub use crate::future;`.
 
 ## [0.1.0-alpha.8] - 2026-12-12
 

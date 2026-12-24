@@ -118,7 +118,7 @@ fn entry_from_child(docs: &rustdoc_types::Crate, child: &rustdoc_types::Item) ->
                         kind: ext.summary.kind.into(),
                         summary: None, // no Item available for cross-crate
                         deprecated: false,
-                        reexport: Some(Reexport::from_external(ext.krate, Some(ext.source_path()))),
+                        reexport: Some(Reexport::from_external(ext.krate, Some(&ext.source_path))),
                     })
                 }
             }

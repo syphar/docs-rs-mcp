@@ -22,6 +22,8 @@ use std::{collections::BTreeMap, sync::Arc};
 /// JSON only has a path summary of what it points at.
 pub(crate) struct ExternalUse<'a> {
     pub(crate) import: &'a Use,
+    /// The path in the other crate, see [`source_path`].
+    pub(crate) source_path: String,
     /// The id this crate's JSON gives the re-exported item.
     pub(crate) target: Id,
     pub(crate) summary: &'a ItemSummary,
@@ -29,12 +31,6 @@ pub(crate) struct ExternalUse<'a> {
 }
 
 impl ExternalUse<'_> {
-    /// As written in the `pub use`, which is importable; the canonical path
-    /// can go through private modules (`bytes::bytes::Bytes`).
-    pub(crate) fn source_path(&self) -> &str {
-        self.import.source.trim_start_matches("::")
-    }
-
     /// Package name and version of the other crate, see [`external_source`].
     pub(crate) fn source(&self) -> Option<(String, Option<String>)> {
         self.krate.map(external_source)
@@ -53,10 +49,30 @@ pub(crate) fn external_use<'a>(
     let summary = docs.paths.get(&target)?;
     Some(ExternalUse {
         import,
+        source_path: source_path(docs, import, summary),
         target,
         summary,
         krate: docs.external_crates.get(&summary.crate_id),
     })
+}
+
+/// The path of a re-exported item in the other crate: as written in the
+/// `pub use`, which is importable. A path through this crate
+/// (`pub use crate::future;`, itself from `futures_util`) means nothing there,
+/// so that gives the canonical path, which can go through private modules
+/// (`bytes::bytes::Bytes`).
+fn source_path(docs: &rustdoc_types::Crate, import: &Use, summary: &ItemSummary) -> String {
+    let written = import.source.trim_start_matches("::");
+    let start = written.split("::").next();
+    if docs
+        .external_crates
+        .values()
+        .any(|krate| Some(krate.name.as_str()) == start)
+    {
+        written.to_string()
+    } else {
+        summary.path.join("::")
+    }
 }
 
 /// Package name and version of an external crate, for docs.rs lookups. Both
@@ -135,7 +151,7 @@ pub(crate) fn external_reexports(docs: &LoadedDocs) -> impl Iterator<Item = Matc
                 // Cross-crate items only have a path summary, no attrs.
                 aliases: Vec::new(),
                 deprecated: item.deprecation.is_some(),
-                reexport: Some(Reexport::from_external(ext.krate, Some(ext.source_path()))),
+                reexport: Some(Reexport::from_external(ext.krate, Some(&ext.source_path))),
             }))
         })
         .flatten()
@@ -172,7 +188,7 @@ fn external_sources(docs: &LoadedDocs) -> Vec<ExternalSource> {
                         } else {
                             format!("{prefix}::{}", ext.import.name)
                         },
-                        source_path: ext.source_path().to_string(),
+                        source_path: ext.source_path.clone(),
                         source_crate: source_crate.clone(),
                         source_version: source_version.clone(),
                     }),
@@ -334,7 +350,7 @@ pub(crate) fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Erro
         Some(Error::ExternalReexport {
             path: path.join("::"),
             kind,
-            source_path: ext.source_path().to_string(),
+            source_path: ext.source_path.clone(),
             source_crate,
             source_version,
         })
@@ -346,7 +362,7 @@ pub(crate) fn external_reexport(docs: &LoadedDocs, path: &[&str]) -> Option<Erro
         let globs: Vec<GlobSource> = external_uses()
             .filter(|(ext, _)| ext.import.is_glob)
             .map(|(ext, (source_crate, source_version))| GlobSource {
-                source_path: ext.source_path().to_string(),
+                source_path: ext.source_path.clone(),
                 source_crate,
                 source_version,
             })
@@ -620,7 +636,10 @@ pub(crate) async fn load_other(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::docs_fixture;
+    use crate::{
+        client::get_docs::parse_rustdoc_json,
+        test_utils::{docs_fixture, fixture},
+    };
     use anyhow::Result;
 
     #[tokio::test]
@@ -642,6 +661,27 @@ mod tests {
             .find(|s| s.prefix == "axum::http")
             .expect("module");
         assert_eq!(http.source_path, "http");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_paths_to_reexports_become_the_other_crates_path() -> Result<()> {
+        // `pub use crate::future;` in `futures::prelude`, where `crate::future`
+        // is `pub use futures_util::future;`.
+        let mut docs = parse_rustdoc_json(fixture("axum_0.8.9.json.zst")?).await?;
+        for item in docs.index.values_mut() {
+            if let ItemEnum::Use(u) = &mut item.inner
+                && u.source == "bytes::Bytes"
+            {
+                u.source = "crate::Bytes".to_string();
+            }
+        }
+        let docs = LoadedDocs::new(docs, None, None, false).await?;
+        let err = external_reexport(&docs, &["axum", "body", "Bytes"]).expect("re-export");
+        let Error::ExternalReexport { source_path, .. } = &err else {
+            panic!("expected ExternalReexport, got {err:?}");
+        };
+        assert_eq!(source_path, "bytes::bytes::Bytes");
         Ok(())
     }
 
